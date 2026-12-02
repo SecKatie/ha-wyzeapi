@@ -93,5 +93,8 @@ async def test_rejected_token_at_login_raises_auth_failed() -> None:
 async def test_rate_limited_login_retries_later() -> None:
     client = make_client(RateLimitError("429"))
 
-    with pytest.raises(ConfigEntryNotReady):
+    with pytest.raises(ConfigEntryNotReady) as exc_info:
         await run_setup(SimpleNamespace(data={}), make_entry(), client)
+
+    # Wait out the block instead of retrying every 10 minutes.
+    assert exc_info.value.retry_after == wyzeapi.RATE_LIMIT_RETRY_AFTER

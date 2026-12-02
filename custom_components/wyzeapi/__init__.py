@@ -47,6 +47,10 @@ PLATFORMS = [
 ]  # Fixme: Re add scene
 _LOGGER = logging.getLogger(__name__)
 
+# Wyze's login rate limit lasts hours. HA's default setup backoff stops
+# growing at 10 minutes, and every retry hits Wyze again.
+RATE_LIMIT_RETRY_AFTER = 3600  # seconds
+
 
 # noinspection PyUnusedLocal
 async def async_setup(
@@ -130,7 +134,8 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         raise ConfigEntryNotReady("Unable to login due to network issues.") from e
     except RateLimitError as e:
         raise ConfigEntryNotReady(
-            "Wyze is rate limiting logins from this network; retrying later."
+            "Wyze is rate limiting logins from this network; retrying in an hour.",
+            retry_after=RATE_LIMIT_RETRY_AFTER,
         ) from e
     except AccessTokenError as e:
         _LOGGER.error(
