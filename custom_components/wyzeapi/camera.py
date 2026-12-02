@@ -4,11 +4,13 @@ import base64
 import json
 import asyncio
 from dataclasses import asdict
+from datetime import datetime, timedelta
 from collections.abc import Callable
 from typing import Any
 import logging
 import uuid
 import re
+from time import monotonic
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.components.camera import Camera as CameraEntity, CameraEntityFeature
@@ -22,6 +24,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util.ssl import get_default_context
 from propcache.api import cached_property
 from webrtc_models import RTCConfiguration, RTCIceCandidateInit, RTCIceServer
@@ -33,6 +36,11 @@ from .const import CAMERA_UPDATED, CONF_CLIENT, DOMAIN
 from .token_manager import token_exception_handler
 
 _LOGGER = logging.getLogger(__name__)
+
+# Kinesis TURN credentials expire after five minutes. HA's client-config
+# callback is synchronous, so keep the cache fresh before a viewer requests it.
+_WEBRTC_REFRESH_INTERVAL = timedelta(seconds=60)
+_WEBRTC_CONFIG_MAX_AGE = 180
 
 
 @token_exception_handler
@@ -93,19 +101,43 @@ class WyzeCamera(CameraEntity):
         self._webrtc_provider = None
         self.sessions: dict[str, WyzeCameraWebRTCSession] = {}
         self._pending_candidates: dict[str, list[RTCIceCandidateInit]] = {}
-        # Always holds an in-flight Task[dict] for the next config fetch.
-        # _async_get_webrtc_client_configuration reads the result when ready;
-        # async_handle_async_webrtc_offer awaits it to guarantee a fresh config.
         self._cached_config: dict | None = None
+        self._cached_config_at: float | None = None
+        self._config_lock = asyncio.Lock()
         self._config_task: asyncio.Task | None = None
 
     async def config_fetch(self) -> None:
-        """Fetch the WebRTC session configuration for this camera and cache it for future use."""
-        self._cached_config = await self._camera_service.get_stream_info(self._camera)
-        _LOGGER.debug(
-            "Initial fetch of WebRTC session configuration complete for camera %s",
-            self.name,
-        )
+        """Refresh the cache atomically; a failed fetch must not renew its age."""
+        async with self._config_lock:
+            async with asyncio.timeout(20):
+                config = await self._camera_service.get_stream_info(self._camera)
+            self._cached_config = config
+            self._cached_config_at = monotonic()
+        _LOGGER.debug("Refreshed WebRTC configuration for camera %s", self.name)
+
+    async def _async_refresh_webrtc_config(self) -> None:
+        """Keep short-lived relay credentials ready for the synchronous callback."""
+        if not self.available or not self.is_on or self._config_lock.locked():
+            return
+        try:
+            await self.config_fetch()
+        except Exception as err:
+            # Do not log credentials, signed URLs, or arbitrary API responses.
+            _LOGGER.warning(
+                "Could not refresh WebRTC credentials for %s (%s)",
+                self.name,
+                type(err).__name__,
+            )
+
+    @callback
+    def _async_schedule_webrtc_config_refresh(
+        self, _now: datetime | None = None
+    ) -> None:
+        """Track both periodic and on-demand refreshes for deduplication and unload."""
+        if self._config_task is None or self._config_task.done():
+            self._config_task = self.hass.async_create_task(
+                self._async_refresh_webrtc_config()
+            )
 
     @cached_property
     def device_info(self) -> DeviceInfo | None:
@@ -142,6 +174,19 @@ class WyzeCamera(CameraEntity):
                 self.handle_camera_update,
             )
         )
+        self.async_on_remove(
+            async_track_time_interval(
+                self.hass,
+                self._async_schedule_webrtc_config_refresh,
+                _WEBRTC_REFRESH_INTERVAL,
+            )
+        )
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Cancel any credential refresh when this entity is unloaded."""
+        if self._config_task is not None and not self._config_task.done():
+            self._config_task.cancel()
+            await asyncio.gather(self._config_task, return_exceptions=True)
 
     @property
     def is_on(self) -> bool:
@@ -183,15 +228,22 @@ class WyzeCamera(CameraEntity):
 
     def _async_get_webrtc_client_configuration(self) -> WebRTCClientConfiguration:
         """Return the WebRTC client configuration for this camera, including ICE servers."""
-        # This shouldn't happen, but throw an error if we don't have a config ready yet
-        if self._cached_config is None:
-            raise HomeAssistantError("WebRTC session configuration not available yet")
+        if (
+            self._cached_config is None
+            or self._cached_config_at is None
+            or monotonic() - self._cached_config_at >= _WEBRTC_CONFIG_MAX_AGE
+        ):
+            # Normally the interval refresh prevents this. After an outage, never
+            # hand the browser expired TURN credentials while recovery is pending.
+            self._async_schedule_webrtc_config_refresh()
+            raise HomeAssistantError(
+                "Wyze streaming credentials are refreshing; retry shortly"
+            )
 
         config = self._cached_config
 
         ice_servers = []
         for server in config.get("ice_servers", []):
-            _LOGGER.debug("Adding ICE server for camera %s: %s", self.name, server)
             ice_servers.append(
                 RTCIceServer.from_dict(
                     {
@@ -202,7 +254,6 @@ class WyzeCamera(CameraEntity):
                 )
             )
 
-        _LOGGER.debug("ICE servers for camera %s: %s", self.name, ice_servers)
         configuration = RTCConfiguration(ice_servers=ice_servers)
         return WebRTCClientConfiguration(
             configuration=configuration, data_channel="data"
@@ -220,11 +271,8 @@ class WyzeCamera(CameraEntity):
 
         # Always fetch a truly fresh config so the signaling URL and ICE servers
         # are never stale — KVS signed URLs are single-use and short-lived.
-        config = await self._camera_service.get_stream_info(self._camera)
-
-        # Update cached config with the new ICE servers
-        self._cached_config = config
-        _LOGGER.debug("Fresh config for offer on camera %s: %s", self.name, config)
+        await self.config_fetch()
+        config = self._cached_config
 
         self.sessions[session_id] = WyzeCameraWebRTCSession(
             session_id, self, send_message, config
