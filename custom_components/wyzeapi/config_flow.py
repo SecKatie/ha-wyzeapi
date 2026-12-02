@@ -93,6 +93,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors["base"] = "cannot_connect"
         except exceptions.AccessTokenError:
             errors["base"] = "invalid_auth"
+        except exceptions.RateLimitError:
+            errors["base"] = "rate_limited"
         except exceptions.TwoFactorAuthenticationEnabled:
             return await self.async_step_2fa()
         else:
@@ -116,6 +118,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
         except exceptions.LoginError:
             errors["base"] = "invalid_auth"
+        except exceptions.RateLimitError:
+            errors["base"] = "rate_limited"
         else:
             self.user_params[ACCESS_TOKEN] = token.access_token
             self.user_params[REFRESH_TOKEN] = token.refresh_token

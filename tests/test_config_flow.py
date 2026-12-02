@@ -61,6 +61,8 @@ class FakeWyzeAuth:
             raise exceptions.AccessTokenError
         if password == "offline":
             raise config_flow.CannotConnect
+        if password == "rate_limited":
+            raise exceptions.RateLimitError
         if password == "mfa":
             self.challenge = object()
             raise exceptions.TwoFactorAuthenticationEnabled
@@ -369,7 +371,12 @@ async def test_new_flow_does_not_overwrite_existing_account(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "password,error", [("invalid", "invalid_auth"), ("offline", "cannot_connect")]
+    "password,error",
+    [
+        ("invalid", "invalid_auth"),
+        ("offline", "cannot_connect"),
+        ("rate_limited", "rate_limited"),
+    ],
 )
 async def test_injected_password_errors_allow_retry(env, password, error):
     result = await start(env)
