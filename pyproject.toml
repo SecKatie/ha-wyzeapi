@@ -29,7 +29,7 @@ dev = [
     # HA integration requirements needed by imports in the test environment.
     "aiohasupervisor==0.9.0",
     "aiousbwatcher==1.1.2",
-    "habluetooth==7.1.2",
+    "habluetooth==7.2.1",
     "numpy==2.3.2",
     "PyTurboJPEG==1.8.3",
     "serialx==1.15.1",
