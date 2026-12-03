@@ -49,11 +49,13 @@ def make_client(login_error=None):
     )
 
 
-async def run_setup(hass, entry, client):
+async def run_setup(hass, entry, client, setup_coordinators=None):
+    if setup_coordinators is None:
+        setup_coordinators = AsyncMock(side_effect=StopSetup)
     with (
         patch.object(wyzeapi.Wyzeapy, "create", AsyncMock(return_value=client)),
         patch.object(wyzeapi, "TokenManager"),
-        patch.object(wyzeapi, "setup_coordinators", AsyncMock(side_effect=StopSetup)),
+        patch.object(wyzeapi, "setup_coordinators", setup_coordinators),
     ):
         return await wyzeapi.async_setup_entry(hass, entry)
 
@@ -98,3 +100,56 @@ async def test_rate_limited_login_retries_later() -> None:
 
     # Wait out the block instead of retrying every 10 minutes.
     assert exc_info.value.retry_after == wyzeapi.RATE_LIMIT_RETRY_AFTER
+
+
+@pytest.mark.asyncio
+async def test_rate_limited_after_login_retries_later() -> None:
+    # Any Wyze call before the platforms start, here the lock coordinators.
+    failing = AsyncMock(side_effect=RateLimitError("429"))
+
+    with pytest.raises(ConfigEntryNotReady) as exc_info:
+        await run_setup(SimpleNamespace(data={}), make_entry(), make_client(), failing)
+
+    assert exc_info.value.retry_after == wyzeapi.RATE_LIMIT_RETRY_AFTER
+
+
+@pytest.mark.asyncio
+async def test_rejected_token_after_login_raises_auth_failed() -> None:
+    failing = AsyncMock(side_effect=RefreshTokenError("2002", "refresh token is error"))
+
+    with pytest.raises(ConfigEntryAuthFailed):
+        await run_setup(SimpleNamespace(data={}), make_entry(), make_client(), failing)
+
+
+@pytest.mark.asyncio
+async def test_device_list_is_fetched_before_platforms_set_up() -> None:
+    fetched = []
+
+    async def unique_device_ids():
+        fetched.append("devices")
+        return {"AA:BB"}
+
+    async def hms_service():
+        fetched.append("hms")
+        return SimpleNamespace(hms_id=None)
+
+    def forward(entry, platforms):
+        # Both lookups ran inside setup's error handling, before any platform.
+        assert fetched == ["devices", "hms"]
+        raise StopSetup
+
+    client = make_client()
+    client.unique_device_ids = unique_device_ids()
+    client.hms_service = hms_service()
+    hass = SimpleNamespace(
+        data={},
+        config_entries=SimpleNamespace(
+            async_update_entry=Mock(),
+            async_forward_entry_setups=AsyncMock(side_effect=forward),
+        ),
+    )
+
+    with pytest.raises(StopSetup):
+        await run_setup(hass, make_entry(), client, AsyncMock())
+
+    hass.config_entries.async_forward_entry_setups.assert_awaited_once()

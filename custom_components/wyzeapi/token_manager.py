@@ -3,8 +3,8 @@ from inspect import iscoroutinefunction
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
-from wyzeapy.exceptions import AccessTokenError, LoginError
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from wyzeapy.exceptions import AccessTokenError, LoginError, RateLimitError
 from wyzeapy.wyze_auth_lib import Token
 
 from .const import DOMAIN, ACCESS_TOKEN, REFRESH_TOKEN, REFRESH_TIME
@@ -56,5 +56,9 @@ def token_exception_handler(func):
             if TokenManager.hass is not None and TokenManager.config_entry is not None:
                 TokenManager.config_entry.async_start_reauth(TokenManager.hass)
             raise ConfigEntryAuthFailed("Unable to login, please re-login.") from err
+        except RateLimitError as err:
+            raise HomeAssistantError(
+                "Wyze is rate limiting requests from this network. Try again later."
+            ) from err
 
     return inner_function

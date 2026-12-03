@@ -121,8 +121,8 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         )
     a_tkn_manager = TokenManager(hass, config_entry)
     client.register_for_token_callback(a_tkn_manager.token_callback)
-    # We should probably try/catch here to invalidate the login credentials and throw a notification if we cannot get
-    # a login with the token
+    # Wyze errors here can still become a setup retry or reauth. Once the
+    # platforms are forwarded, Home Assistant only logs their setup errors.
     try:
         await client.login(
             config_entry.data.get(CONF_USERNAME),
@@ -131,11 +131,25 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
             api_key,
             token,
         )
+        register_reauth_on_auth_failure(hass, config_entry, client)
+
+        hass.data[DOMAIN][config_entry.entry_id] = {
+            CONF_CLIENT: client,
+            "key_id": KEY_ID,
+            "api_key": API_KEY,
+            "coordinators": {},
+        }
+        await setup_coordinators(hass, config_entry, client)
+
+        # Fetch the device list before the platforms set up, so they read it
+        # from wyzeapy's cache instead of each calling Wyze.
+        mac_addresses = await client.unique_device_ids
+        hms_service = await client.hms_service
     except ClientConnectorError as e:
-        raise ConfigEntryNotReady("Unable to login due to network issues.") from e
+        raise ConfigEntryNotReady("Unable to reach Wyze due to network issues.") from e
     except RateLimitError as e:
         raise ConfigEntryNotReady(
-            "Wyze is rate limiting logins from this network; retrying in an hour.",
+            "Wyze is rate limiting this network; retrying in an hour.",
             retry_after=RATE_LIMIT_RETRY_AFTER,
         ) from e
     except AccessTokenError as e:
@@ -144,16 +158,6 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         )
         _LOGGER.error(e)
         raise ConfigEntryAuthFailed("Unable to login, please re-login.") from None
-
-    register_reauth_on_auth_failure(hass, config_entry, client)
-
-    hass.data[DOMAIN][config_entry.entry_id] = {
-        CONF_CLIENT: client,
-        "key_id": KEY_ID,
-        "api_key": API_KEY,
-        "coordinators": {},
-    }
-    await setup_coordinators(hass, config_entry, client)
 
     options_dict = {
         BULB_LOCAL_CONTROL: config_entry.options.get(
@@ -164,11 +168,8 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
 
     await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
 
-    mac_addresses = await client.unique_device_ids
-
     mac_addresses.add(WYZE_NOTIFICATION_TOGGLE)
 
-    hms_service = await client.hms_service
     hms_id = hms_service.hms_id
     if hms_id is not None:
         mac_addresses.add(hms_id)

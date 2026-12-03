@@ -246,6 +246,7 @@ class WyzeNotifications(SwitchEntity):
             "model": "WyzeNotificationToggle",
         }
 
+    @token_exception_handler
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the switch."""
         try:
@@ -259,6 +260,7 @@ class WyzeNotifications(SwitchEntity):
             self._just_updated = True
             self.async_schedule_update_ha_state()
 
+    @token_exception_handler
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the switch."""
         try:
@@ -518,6 +520,7 @@ class WyzeCameraNotificationSwitch(SwitchEntity):
         """No polling needed."""
         return False
 
+    @token_exception_handler
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the switch."""
         try:
@@ -530,6 +533,7 @@ class WyzeCameraNotificationSwitch(SwitchEntity):
             self._device.notify = True
             self.async_write_ha_state()
 
+    @token_exception_handler
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the switch."""
         try:
@@ -604,6 +608,7 @@ class WyzeCameraMotionSwitch(SwitchEntity):
         """No polling needed."""
         return False
 
+    @token_exception_handler
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the switch."""
         try:
@@ -616,6 +621,7 @@ class WyzeCameraMotionSwitch(SwitchEntity):
             self._device.motion = True
             self.async_write_ha_state()
 
+    @token_exception_handler
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the switch."""
         try:
@@ -688,6 +694,7 @@ class WzyeLightstripSwitch(SwitchEntity):
         """No polling needed."""
         return False
 
+    @token_exception_handler
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the switch."""
         try:
@@ -700,6 +707,7 @@ class WzyeLightstripSwitch(SwitchEntity):
             self._device.music_mode = True
             self.async_schedule_update_ha_state()
 
+    @token_exception_handler
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the switch."""
         try:
