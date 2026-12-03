@@ -4,8 +4,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from homeassistant.exceptions import ConfigEntryAuthFailed
-from wyzeapy.exceptions import AccessTokenError, LoginError
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from wyzeapy.exceptions import AccessTokenError, LoginError, RateLimitError
 
 from custom_components.wyzeapi.const import (
     ACCESS_TOKEN,
@@ -97,3 +97,20 @@ async def test_token_exception_handler_without_entry_still_raises(monkeypatch) -
 
     with pytest.raises(ConfigEntryAuthFailed):
         await platform_setup()
+
+
+@pytest.mark.asyncio
+async def test_token_exception_handler_reports_rate_limit(monkeypatch) -> None:
+    """A rate limit fails the action with a clear message and no reauth."""
+    entry = SimpleNamespace(async_start_reauth=Mock())
+    monkeypatch.setattr(TokenManager, "hass", SimpleNamespace())
+    monkeypatch.setattr(TokenManager, "config_entry", entry)
+
+    @token_exception_handler
+    async def turn_on() -> None:
+        raise RateLimitError("Wyze is rate limiting token refreshes")
+
+    with pytest.raises(HomeAssistantError, match="rate limiting"):
+        await turn_on()
+
+    entry.async_start_reauth.assert_not_called()
