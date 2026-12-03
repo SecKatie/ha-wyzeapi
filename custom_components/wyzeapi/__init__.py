@@ -66,6 +66,8 @@ async def async_setup(
 
     # noinspection SpellCheckingInspection
     domainconfig = config.get(DOMAIN)
+    if domainconfig is None:
+        return True
     # pylint: disable=logging-not-lazy
     _LOGGER.debug(
         "Importing config information for %s from configuration.yml"
@@ -75,10 +77,9 @@ async def async_setup(
         _LOGGER.debug("Found existing config entries")
         for entry in hass.config_entries.async_entries(DOMAIN):
             if entry:
-                entry_data = entry.as_dict().get("data")
                 hass.config_entries.async_update_entry(
                     entry,
-                    data=entry_data,
+                    data=dict(entry.data),
                 )
                 break
     else:
@@ -116,7 +117,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         token = Token(
             config_entry.data.get(ACCESS_TOKEN),
             config_entry.data.get(REFRESH_TOKEN),
-            float(config_entry.data.get(REFRESH_TIME)),
+            float(config_entry.data[REFRESH_TIME]),
         )
     a_tkn_manager = TokenManager(hass, config_entry)
     client.register_for_token_callback(a_tkn_manager.token_callback)
@@ -213,10 +214,9 @@ def register_reauth_on_auth_failure(
 async def options_update_listener(hass: HomeAssistant, config_entry: ConfigEntry):
     """Handle options update."""
     _LOGGER.debug("Updated options")
-    entry_data = config_entry.as_dict().get("data")
     hass.config_entries.async_update_entry(
         config_entry,
-        data=entry_data,
+        data=dict(config_entry.data),
     )
     _LOGGER.debug("Reload entry: " + config_entry.entry_id)
     await hass.config_entries.async_reload(config_entry.entry_id)

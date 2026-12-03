@@ -69,6 +69,7 @@ class FakeWyzeAuth:
 
     async def login_with_2fa(self, code):
         assert self.challenge is not None
+        assert self.credentials is not None
         self.codes.append(code)
         if code != f"valid:{self.credentials[0]}":
             raise exceptions.LoginError
@@ -406,6 +407,7 @@ async def test_import_accepts_initial_yaml_data(env, existing, mfa):
         )
     if existing:
         assert result["reason"] == "already_configured"
+        assert entry is not None
         assert entry.data == credentials("existing@example.com")
     else:
         assert result["type"] is FlowResultType.CREATE_ENTRY

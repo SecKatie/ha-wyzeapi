@@ -23,6 +23,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import CONF_CLIENT, DOMAIN, LOCK_UPDATED
+from .coordinator import WyzeLockBoltCoordinator
 from .token_manager import token_exception_handler
 
 _LOGGER = logging.getLogger(__name__)
@@ -216,8 +217,11 @@ class WyzeLock(homeassistant.components.lock.LockEntity, ABC):
         self._lock_service.unregister_updater(self._lock)
 
 
-class WyzeLockBolt(CoordinatorEntity, homeassistant.components.lock.LockEntity):
-    def __init__(self, coordinator):
+class WyzeLockBolt(
+    CoordinatorEntity[WyzeLockBoltCoordinator],
+    homeassistant.components.lock.LockEntity,
+):
+    def __init__(self, coordinator: WyzeLockBoltCoordinator):
         super().__init__(coordinator)
         self._lock = coordinator._lock
 
@@ -268,7 +272,7 @@ class WyzeLockBolt(CoordinatorEntity, homeassistant.components.lock.LockEntity):
         return self.coordinator._current_command == "unlock"
 
     @property
-    def state_attributes(self):
+    def extra_state_attributes(self):
         if self.coordinator.data is None:
             return {}
         return {"last_operated": self.coordinator.data["timestamp"]}
