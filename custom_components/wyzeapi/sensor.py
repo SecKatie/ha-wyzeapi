@@ -39,6 +39,7 @@ from homeassistant.helpers.event import (
 from .const import (
     AIR_PURIFIER_UPDATED,
     CAMERA_UPDATED,
+    CAMERAS_WITH_BATTERIES,
     CONF_CLIENT,
     DOMAIN,
     LOCK_UPDATED,
@@ -48,7 +49,6 @@ from .token_manager import token_exception_handler
 
 _LOGGER = logging.getLogger(__name__)
 ATTRIBUTION = "Data provided by Wyze"
-CAMERAS_WITH_BATTERIES = ["WVOD1", "HL_WCO2", "AN_RSCW", "GW_BE1", "GW_DBD"]
 OUTDOOR_PLUGS = ["WLPPO"]
 
 
