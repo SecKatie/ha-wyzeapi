@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+from typing import Any
 
-import voluptuous as vol
+import probatio
 from homeassistant import config_entries
+from homeassistant.config_entries import ConfigEntry, ConfigFlowResult
 from homeassistant.const import CONF_USERNAME, CONF_PASSWORD, CONF_ACCESS_TOKEN
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
@@ -25,48 +26,65 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
-STEP_USER_DATA_SCHEMA = vol.Schema(
+STEP_USER_DATA_SCHEMA = probatio.Schema(
     {
-        vol.Required(CONF_USERNAME): str,
-        vol.Required(CONF_PASSWORD): str,
-        vol.Required(KEY_ID): str,
-        vol.Required(API_KEY): str,
+        probatio.Required(CONF_USERNAME): str,
+        probatio.Required(CONF_PASSWORD): str,
+        probatio.Required(KEY_ID): str,
+        probatio.Required(API_KEY): str,
     }
 )
-STEP_2FA_DATA_SCHEMA = vol.Schema({CONF_ACCESS_TOKEN: str})
+STEP_2FA_DATA_SCHEMA = probatio.Schema({CONF_ACCESS_TOKEN: str})
 
 
 class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Wyze Home Assistant Integration."""
 
     VERSION = 1
-    CONNECTION_CLASS = config_entries.CONN_CLASS_CLOUD_POLL
-    client: Wyzeapy = None
-    user_params = {}
 
     def __init__(self):
         """Initialize."""
-        self.email = None
-        self.password = None
-        self.key_id = None
-        self.api_key = None
+        self.client: Wyzeapy | None = None
+        self.user_params = {}
 
-    async def get_client(self):
-        if not self.client:
-            self.client = await Wyzeapy.create()
+    def _reauth_entry_or_none(self) -> ConfigEntry | None:
+        """Return the config entry being reauthenticated, if it still exists."""
+        entry_id = self.context.get("entry_id")
+        if entry_id is None:
+            return None
+        return self.hass.config_entries.async_get_entry(entry_id)
+
+    def _async_finish_auth(self) -> ConfigFlowResult:
+        """Complete authentication for this flow's account."""
+        if self.source == config_entries.SOURCE_REAUTH:
+            entry = self._reauth_entry_or_none()
+            if entry is None or entry.domain != DOMAIN:
+                return self.async_abort(reason="reauth_entry_missing")
+            if entry.data.get(CONF_USERNAME) != self.user_params[CONF_USERNAME]:
+                return self.async_abort(reason="wrong_account")
+            data = dict(entry.data)
+            for key in (ACCESS_TOKEN, REFRESH_TOKEN, REFRESH_TIME):
+                data.pop(key, None)
+            return self.async_update_reload_and_abort(
+                entry, data=data | self.user_params
+            )
+        if self._async_current_entries(include_ignore=True):
+            return self.async_abort(reason="already_configured")
+        return self.async_create_entry(title="", data=self.user_params)
 
     async def async_step_user(
-        self, user_input: Optional[dict[str, any]] = None
-    ) -> dict[str, Any]:
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
         """Handle the initial step."""
-        await self.get_client()
-
         if user_input is None:
             return self.async_show_form(
                 step_id="user", data_schema=STEP_USER_DATA_SCHEMA
             )
 
         errors = {}
+        self.user_params = dict(user_input)
+        if self.client is None:
+            self.client = await Wyzeapy.create()
 
         # noinspection PyBroadException
         try:
@@ -80,28 +98,22 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors["base"] = "cannot_connect"
         except exceptions.AccessTokenError:
             errors["base"] = "invalid_auth"
+        except exceptions.RateLimitError:
+            errors["base"] = "rate_limited"
         except exceptions.TwoFactorAuthenticationEnabled:
-            self.user_params[CONF_USERNAME] = user_input[CONF_USERNAME]
-            self.user_params[CONF_PASSWORD] = user_input[CONF_PASSWORD]
-            self.user_params[KEY_ID] = user_input[KEY_ID]
-            self.user_params[API_KEY] = user_input[API_KEY]
             return await self.async_step_2fa()
         else:
-            if self.hass.config_entries.async_entries(DOMAIN):
-                for entry in self.hass.config_entries.async_entries(DOMAIN):
-                    self.hass.config_entries.async_update_entry(entry, data=user_input)
-                    await self.hass.config_entries.async_reload(entry.entry_id)
-                    return self.async_abort(reason="reauth_successful")
-            else:
-                return self.async_create_entry(title="", data=user_input)
+            return self._async_finish_auth()
 
         return self.async_show_form(
             step_id="user", data_schema=STEP_USER_DATA_SCHEMA, errors=errors
         )
 
     async def async_step_2fa(
-        self, user_input: Optional[dict[str, Any]] = None
-    ) -> dict[str, Any]:
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if self.client is None:
+            return await self.async_step_user()
         if user_input is None:
             return self.async_show_form(step_id="2fa", data_schema=STEP_2FA_DATA_SCHEMA)
 
@@ -113,19 +125,13 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
         except exceptions.LoginError:
             errors["base"] = "invalid_auth"
+        except exceptions.RateLimitError:
+            errors["base"] = "rate_limited"
         else:
             self.user_params[ACCESS_TOKEN] = token.access_token
             self.user_params[REFRESH_TOKEN] = token.refresh_token
             self.user_params[REFRESH_TIME] = token.refresh_time
-            if self.hass.config_entries.async_entries(DOMAIN):
-                for entry in self.hass.config_entries.async_entries(DOMAIN):
-                    self.hass.config_entries.async_update_entry(
-                        entry, data=self.user_params
-                    )
-                    await self.hass.config_entries.async_reload(entry.entry_id)
-                    return self.async_abort(reason="reauth_successful")
-            else:
-                return self.async_create_entry(title="", data=self.user_params)
+            return self._async_finish_auth()
 
         return self.async_show_form(
             step_id="2fa", data_schema=STEP_2FA_DATA_SCHEMA, errors=errors
@@ -137,11 +143,9 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_reauth(self, user_input=None):
         """Perform reauth upon an API authentication error."""
-        if user_input is None:
-            return self.async_show_form(
-                step_id="reauth_confirm",
-                data_schema=vol.Schema({}),
-            )
+        entry = self._reauth_entry_or_none()
+        if entry is None or entry.domain != DOMAIN:
+            return self.async_abort(reason="reauth_entry_missing")
         return await self.async_step_user()
 
     @staticmethod
@@ -161,9 +165,9 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
         if user_input is not None:
             return self.async_create_entry(title="", data=user_input)
 
-        data_schema = vol.Schema(
+        data_schema = probatio.Schema(
             {
-                vol.Optional(
+                probatio.Optional(
                     BULB_LOCAL_CONTROL,
                     default=self.config_entry.options.get(
                         BULB_LOCAL_CONTROL, DEFAULT_LOCAL_CONTROL

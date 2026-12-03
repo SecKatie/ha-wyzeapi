@@ -34,6 +34,13 @@ or paying for a Nabu Casa subscription. None of this could happen without them.
 
 After you have done that if you feel like my work has been valuable to you I welcome your support through BuyMeACoffee or Github Sponsers in the right hand menu.
 
+## Requirements
+
+Home Assistant **2026.11.0 or newer**. HACS installs the Wyze library
+automatically.
+
+See [what changed in 0.1.44](RELEASE_NOTES.md) before updating.
+
 ## Installation (HACS) - Highly Recommended
 
 1. Have HACS installed, this will allow you to easily update
@@ -58,6 +65,10 @@ After you have done that if you feel like my work has been valuable to you I wel
     * Camera motion sensors: https://www.home-assistant.io/integrations/binary_sensor/
 
 ## Contributing
+
+The default development environment uses Python 3.14.2 or newer (below 3.15)
+and Home Assistant 2026.11.0. Compatibility CI tests the minimum supported HA
+version with only the manifest requirements, the way HACS installs it.
 
 * For development contributions please join our IRC channel #wyzeapi on Libre.Chat
 * For instructions on intercepting data from the Wyze app see: https://mulliken.net/p/intercepting-pinned-tls-connections-on-android/

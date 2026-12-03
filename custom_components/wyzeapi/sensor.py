@@ -4,7 +4,7 @@ from collections.abc import Callable
 import datetime
 import json
 import logging
-from typing import Any
+from typing import Any, cast
 
 from wyzeapy import Wyzeapy
 from wyzeapy.services.air_purifier_service import AirPurifier
@@ -39,6 +39,7 @@ from homeassistant.helpers.event import (
 from .const import (
     AIR_PURIFIER_UPDATED,
     CAMERA_UPDATED,
+    CAMERAS_WITH_BATTERIES,
     CONF_CLIENT,
     DOMAIN,
     LOCK_UPDATED,
@@ -48,7 +49,6 @@ from .token_manager import token_exception_handler
 
 _LOGGER = logging.getLogger(__name__)
 ATTRIBUTION = "Data provided by Wyze"
-CAMERAS_WITH_BATTERIES = ["WVOD1", "HL_WCO2", "AN_RSCW", "GW_BE1"]
 OUTDOOR_PLUGS = ["WLPPO"]
 
 
@@ -209,7 +209,7 @@ class WyzeLockBatterySensor(SensorEntity):
                     self._lock.mac,
                 )
             },
-            "name": f"{self._lock.nickname}.{self._battery_type}",
+            "name": self._lock.nickname,
         }
 
     @property
@@ -405,7 +405,9 @@ class WyzePlugEnergySensor(RestoreSensor):
         """Update the sensor's state."""
         self._switch = switch
         self.update_energy()
-        self._attr_native_value += self._hourly_energy_usage_added
+        self._attr_native_value = (
+            cast("float", self._attr_native_value) + self._hourly_energy_usage_added
+        )
         self.async_write_ha_state()
 
     @callback
@@ -484,10 +486,12 @@ class WyzePlugDailyEnergySensor(RestoreSensor):
             return
 
         updated_energy = float(new_state.state) - float(old_state.state)
-        self._attr_native_value += updated_energy
+        self._attr_native_value = (
+            cast("float", self._attr_native_value) + updated_energy
+        )
         self.async_write_ha_state()
 
-    async def _async_reset_at_midnight(self, now: datetime) -> None:
+    async def _async_reset_at_midnight(self, now: datetime.datetime) -> None:
         """Reset the daily sensor."""
         self._attr_native_value = 0
         _LOGGER.debug("Resetting daily energy sensor %s to 0", self._switch.mac)
@@ -507,11 +511,12 @@ class WyzePlugDailyEnergySensor(RestoreSensor):
             "sensor", DOMAIN, f"{self._switch.nickname}.energy-{self._switch.mac}"
         )
 
-        self.async_on_remove(
-            async_track_state_change_event(
-                self.hass, [entity_id_total_sensor], self._update_daily_sensor
+        if entity_id_total_sensor is not None:
+            self.async_on_remove(
+                async_track_state_change_event(
+                    self.hass, [entity_id_total_sensor], self._update_daily_sensor
+                )
             )
-        )
 
         self.async_on_remove(
             async_track_time_change(
@@ -548,7 +553,7 @@ class WyzeIrrigationBaseSensor(SensorEntity):
     @callback
     def async_update_callback(self, irrigation: Irrigation) -> None:
         """Update the irrigation's state."""
-        self._device = self._irrigation_service.update_device_props(irrigation)
+        self._device = irrigation
         self.async_schedule_update_ha_state()
 
     async def async_added_to_hass(self) -> None:
@@ -607,7 +612,7 @@ class WyzeIrrigationIP(WyzeIrrigationBaseSensor):
         return f"{self._device.mac}-ip"
 
     @property
-    def native_value(self) -> str:
+    def native_value(self) -> str | None:
         """Return the IP address."""
         return self._device.IP
 
@@ -629,7 +634,7 @@ class WyzeIrrigationSSID(WyzeIrrigationBaseSensor):
         return f"{self._device.mac}-ssid"
 
     @property
-    def native_value(self) -> str:
+    def native_value(self) -> str | None:
         """Return the SSID."""
         return self._device.ssid
 
