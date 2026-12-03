@@ -54,16 +54,16 @@ wheels = [
 
 [[package]]
 name = "aiohasupervisor"
-version = "0.9.0"
+version = "0.11.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
     { name = "mashumaro" },
     { name = "orjson" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/bf/c4/34c270d3a3a125f53f9c51b9761c3837fdf675a30beac686e7f5c3689bea/aiohasupervisor-0.9.0.tar.gz", hash = "sha256:c55f37b74fbe9a76bd9a0fb26b5908da626d665ca8b5ba77d985f0150541b048", size = 69075, upload-time = "2026-10-28T15:56:16.992Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8b/8c/9bf8847aa67e08fc89a570abf19895eac89d2bb66ac47924ba7526caf33b/aiohasupervisor-0.11.0.tar.gz", hash = "sha256:e53651e335c2a016aef53b633958415ecc60861b0a1464a756d20c891fa398f3", size = 75426, upload-time = "2026-11-10T18:34:03.117Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/14/f5/958a6574c3df975c37f101c486a9ba8d3c6572823ab1272bb65c67c1b05b/aiohasupervisor-0.9.0-py3-none-any.whl", hash = "sha256:249952fb9e8b8bd49bcadc9f6d1eff8293838c73fcf298a550c7537fb77c9812", size = 51857, upload-time = "2026-10-28T15:56:15.663Z" },
+    { url = "https://files.pythonhosted.org/packages/f9/da/6f2e383e39b4c7166a3a42fe76209dc44f9e885f31bb167815647293ebce/aiohasupervisor-0.11.0-py3-none-any.whl", hash = "sha256:7afdfe309f3a1204aee450160845dc79cbc145ad40a976c76b153adf60e00b44", size = 56242, upload-time = "2026-11-10T18:34:01.42Z" },
 ]
 
 [[package]]
@@ -911,7 +911,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "aiohasupervisor", specifier = "==0.9.0" },
+    { name = "aiohasupervisor", specifier = "==0.11.0" },
     { name = "aiousbwatcher", specifier = "==1.1.2" },
     { name = "habluetooth", specifier = "==7.2.1" },
     { name = "numpy", specifier = "==2.3.2" },
