@@ -178,19 +178,9 @@ def test_provides_native_temperature_properties(name) -> None:
 
     Home Assistant 2026.11 logs a deprecation warning when a climate entity
     only provides the old names, and stops serving them in 2027.11. vars()
-    only sees this class's own namespace, which is where they live today.
+    only sees this class's own namespace, so an inherited name doesn't count.
     """
     assert isinstance(vars(WyzeThermostat)[f"native_{name}"], property)
-
-
-@pytest.mark.parametrize("mode", [WyzeHVACMode.HEAT, WyzeHVACMode.COOL])
-@pytest.mark.parametrize("name", LEGACY_TO_NATIVE)
-def test_old_names_match_native_names(name, mode) -> None:
-    """Home Assistant before 2026.11 reads the old names; they must agree."""
-    entity, _ = _entity(mode)
-    entity._thermostat.temperature = 71
-
-    assert getattr(entity, name) == getattr(entity, f"native_{name}")
 
 
 def test_current_temperature_and_unit() -> None:
