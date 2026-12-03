@@ -17,13 +17,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - ha: "2025.2.1"
-            python: "3.13.0"
-          - ha: "2025.6.3"
-            python: "3.13"
-          - ha: "2026.2.3"
-            python: "3.13"
-          - ha: "2026.10.2"
+          # Minimum supported version; keep in sync with hacs.json.
+          - ha: "2026.11.0"
             python: "3.14.2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
