@@ -612,7 +612,7 @@ class WyzeIrrigationIP(WyzeIrrigationBaseSensor):
         return f"{self._device.mac}-ip"
 
     @property
-    def native_value(self) -> str:
+    def native_value(self) -> str | None:
         """Return the IP address."""
         return self._device.IP
 
@@ -634,7 +634,7 @@ class WyzeIrrigationSSID(WyzeIrrigationBaseSensor):
         return f"{self._device.mac}-ssid"
 
     @property
-    def native_value(self) -> str:
+    def native_value(self) -> str | None:
         """Return the SSID."""
         return self._device.ssid
 
