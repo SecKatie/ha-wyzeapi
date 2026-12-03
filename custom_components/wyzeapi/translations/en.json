@@ -10,6 +10,7 @@
         "error": {
             "cannot_connect": "Failed to connect",
             "invalid_auth": "Invalid authentication",
+            "rate_limited": "Wyze is temporarily blocking logins from this network. Try again in a few hours.",
             "unknown": "Unexpected error"
         },
         "step": {

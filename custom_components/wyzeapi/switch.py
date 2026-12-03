@@ -5,7 +5,7 @@
 from collections.abc import Callable
 from datetime import timedelta
 import logging
-from typing import Any
+from typing import Any, Protocol
 
 from aiohttp.client_exceptions import ClientConnectionError
 from wyzeapy import BulbService, CameraService, SwitchService, Wyzeapy
@@ -13,6 +13,7 @@ from wyzeapy.exceptions import AccessTokenError, ParameterError, UnknownApiError
 from wyzeapy.services.bulb_service import Bulb
 from wyzeapy.services.camera_service import Camera
 from wyzeapy.services.switch_service import Switch
+from wyzeapy.services.wall_switch_service import WallSwitch, WallSwitchService
 from wyzeapy.types import Device, DeviceTypes, Event
 
 from homeassistant.components.automation import (
@@ -245,6 +246,7 @@ class WyzeNotifications(SwitchEntity):
             "model": "WyzeNotificationToggle",
         }
 
+    @token_exception_handler
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the switch."""
         try:
@@ -258,6 +260,7 @@ class WyzeNotifications(SwitchEntity):
             self._just_updated = True
             self.async_schedule_update_ha_state()
 
+    @token_exception_handler
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the switch."""
         try:
@@ -289,6 +292,22 @@ class WyzeNotifications(SwitchEntity):
             self._just_updated = False
 
 
+class _SwitchService(Protocol):
+    """The service calls shared by the camera, switch and wall switch services."""
+
+    async def turn_on(self, device: Any, /) -> Any: ...
+
+    async def turn_off(self, device: Any, /) -> Any: ...
+
+    async def update(self, device: Any, /) -> Any: ...
+
+    def register_updater(self, device: Any, interval: Any, /) -> Any: ...
+
+    def unregister_updater(self, device: Any, /) -> Any: ...
+
+    async def start_update_manager(self) -> Any: ...
+
+
 class WyzeSwitch(SwitchEntity):
     """Representation of a Wyze Switch."""
 
@@ -298,10 +317,14 @@ class WyzeSwitch(SwitchEntity):
     _old_event_ts: int = 0  # preload with 0 so that we know when it's been updated
     _attr_should_poll = False
 
-    def __init__(self, service: CameraService | SwitchService, device: Device) -> None:
+    def __init__(
+        self,
+        service: CameraService | SwitchService | WallSwitchService,
+        device: Camera | Switch | WallSwitch,
+    ) -> None:
         """Initialize a Wyze Bulb."""
-        self._device = device
-        self._service = service
+        self._device: Camera | Switch | WallSwitch = device
+        self._service: _SwitchService = service
 
         if type(self._device) is Camera:
             self._device = Camera(self._device.raw_dict)
@@ -397,10 +420,8 @@ class WyzeSwitch(SwitchEntity):
         """Return device attributes of the entity."""
         dev_info = {}
 
-        if self._device.device_params.get("electricity"):
-            dev_info["Battery"] = str(
-                self._device.device_params.get("electricity") + "%"
-            )
+        if electricity := self._device.device_params.get("electricity"):
+            dev_info["Battery"] = f"{electricity}%"
         # noinspection DuplicatedCode
         if self._device.device_params.get("ip"):
             dev_info["IP"] = str(self._device.device_params.get("ip"))
@@ -499,6 +520,7 @@ class WyzeCameraNotificationSwitch(SwitchEntity):
         """No polling needed."""
         return False
 
+    @token_exception_handler
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the switch."""
         try:
@@ -511,6 +533,7 @@ class WyzeCameraNotificationSwitch(SwitchEntity):
             self._device.notify = True
             self.async_write_ha_state()
 
+    @token_exception_handler
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the switch."""
         try:
@@ -585,6 +608,7 @@ class WyzeCameraMotionSwitch(SwitchEntity):
         """No polling needed."""
         return False
 
+    @token_exception_handler
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the switch."""
         try:
@@ -597,6 +621,7 @@ class WyzeCameraMotionSwitch(SwitchEntity):
             self._device.motion = True
             self.async_write_ha_state()
 
+    @token_exception_handler
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the switch."""
         try:
@@ -669,6 +694,7 @@ class WzyeLightstripSwitch(SwitchEntity):
         """No polling needed."""
         return False
 
+    @token_exception_handler
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the switch."""
         try:
@@ -681,6 +707,7 @@ class WzyeLightstripSwitch(SwitchEntity):
             self._device.music_mode = True
             self.async_schedule_update_ha_state()
 
+    @token_exception_handler
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the switch."""
         try:

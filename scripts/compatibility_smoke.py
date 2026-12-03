@@ -59,6 +59,9 @@ async def main():
             }
         )
         hass.config_entries = ConfigEntries(hass, {})
+        # Load the empty store so waiters such as the entity registry (HA
+        # 2026.11+) see config entries as initialized.
+        await hass.config_entries.async_initialize()
         # Register the fixture without starting discovery or cloud login.
         hass.config_entries._entries[entry.entry_id] = entry
         assert await async_setup(hass, {})

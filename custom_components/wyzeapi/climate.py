@@ -25,6 +25,7 @@ from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.device_registry import DeviceInfo
 from wyzeapy import Wyzeapy, ThermostatService
 from wyzeapy.exceptions import AccessTokenError, ParameterError, UnknownApiError
 from wyzeapy.services.thermostat_service import (
@@ -108,7 +109,7 @@ class WyzeThermostat(ClimateEntity):
         raise NotImplementedError
 
     @property
-    def current_temperature(self) -> float:
+    def native_current_temperature(self) -> float:
         return self._thermostat.temperature
 
     @property
@@ -116,7 +117,7 @@ class WyzeThermostat(ClimateEntity):
         return self._thermostat.humidity
 
     @property
-    def temperature_unit(self) -> str:
+    def native_temperature_unit(self) -> str:
         # if self._thermostat.temp_unit == TemperatureUnit.FAHRENHEIT:
         return UnitOfTemperature.FAHRENHEIT
         # return TEMP_CELSIUS
@@ -128,7 +129,7 @@ class WyzeThermostat(ClimateEntity):
         return UnitOfTemperature.CELSIUS
 
     @property
-    def hvac_mode(self) -> str:
+    def hvac_mode(self) -> HVACMode:
         # pylint: disable=R1705
         if self._thermostat.hvac_mode == WyzeHVACMode.AUTO:
             return HVACMode.AUTO
@@ -140,19 +141,19 @@ class WyzeThermostat(ClimateEntity):
             return HVACMode.OFF
 
     @property
-    def hvac_modes(self) -> List[str]:
+    def hvac_modes(self) -> List[HVACMode]:
         return [HVACMode.AUTO, HVACMode.HEAT, HVACMode.COOL, HVACMode.OFF]
 
     @property
-    def target_temperature_high(self) -> Optional[float]:
+    def native_target_temperature_high(self) -> Optional[float]:
         return self._thermostat.cool_set_point
 
     @property
-    def target_temperature_low(self) -> Optional[float]:
+    def native_target_temperature_low(self) -> Optional[float]:
         return self._thermostat.heat_set_point
 
     @property
-    def target_temperature(self) -> Optional[float]:
+    def native_target_temperature(self) -> Optional[float]:
         # In single-mode heat/cool only one set point is in play. Without this
         # property the frontend renders a blank target ("cool °F") because the
         # entity only ever exposed the low/high range pair.
@@ -198,11 +199,11 @@ class WyzeThermostat(ClimateEntity):
         raise NotImplementedError
 
     @property
-    def swing_modes(self) -> Optional[str]:
+    def swing_modes(self) -> Optional[List[str]]:
         raise NotImplementedError
 
     @property
-    def hvac_action(self) -> str:
+    def hvac_action(self) -> HVACAction:
         # pylint: disable=R1705
         if self._thermostat.hvac_state == HVACState.IDLE:
             return HVACAction.IDLE
@@ -358,10 +359,11 @@ class WyzeThermostat(ClimateEntity):
         raise NotImplementedError
 
     @property
-    def supported_features(self) -> int:
+    def supported_features(self) -> ClimateEntityFeature:
         # Advertise both: HA's frontend shows the single control whenever
-        # target_temperature is set (heat/cool) and the range otherwise, while
-        # range-based service calls keep validating in every mode.
+        # native_target_temperature is set (heat/cool) and the range
+        # otherwise, while range-based service calls keep validating in
+        # every mode.
         return (
             ClimateEntityFeature.TARGET_TEMPERATURE
             | ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
@@ -370,19 +372,19 @@ class WyzeThermostat(ClimateEntity):
         )
 
     @property
-    def device_info(self) -> dict:
-        return {
-            "identifiers": {(DOMAIN, self._thermostat.mac)},
-            "name": self._thermostat.nickname,
-            "connections": {
+    def device_info(self) -> DeviceInfo:
+        return DeviceInfo(
+            identifiers={(DOMAIN, self._thermostat.mac)},
+            name=self._thermostat.nickname,
+            connections={
                 (
                     dr.CONNECTION_NETWORK_MAC,
                     self._thermostat.mac,
                 )
             },
-            "manufacturer": "WyzeLabs",
-            "model": self._thermostat.product_model,
-        }
+            manufacturer="WyzeLabs",
+            model=self._thermostat.product_model,
+        )
 
     @property
     def should_poll(self) -> bool:

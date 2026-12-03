@@ -4,7 +4,7 @@
 
 [project]
 name = "ha-wyzeapi"
-version = "0.1.41"
+version = "0.1.43"
 description = "A Home Assistant integration for Wyze devices"
 authors = [{ name = "Katie Mulliken", email = "katie@mulliken.net" }]
 license = { text = "Apache-2.0" }
@@ -13,7 +13,7 @@ requires-python = ">=3.14.2,<3.15"
 
 dependencies = [
     "homeassistant>=2026.11.0",
-    "wyzeapy>=0.8.1,<0.9.0",
+    "wyzeapy>=0.9.3,<0.10.0",
     "websockets",
 ]
 
@@ -30,10 +30,13 @@ dev = [
     "aiohasupervisor==0.11.0",
     "aiousbwatcher==1.1.2",
     "habluetooth==7.1.2",
+    "numpy==2.3.2",
+    "PyTurboJPEG==1.8.3",
     "serialx==1.15.1",
     "pytest>=8.0.0,<10.0.0",
     "pytest-asyncio>=0.23.0,<2.0.0",
     "ruff>=0.12.1",
+    "ty>=1.0.0",
 ]
 
 [tool.ruff]
@@ -44,3 +47,16 @@ line-length = 88
 quote-style = "double"
 indent-style = "space"
 docstring-code-format = true
+
+[tool.ty.rules]
+# Home Assistant's entity metaclass makes entity attributes writable, so every
+# `@property` override of them is flagged even though it is the documented pattern.
+incompatible-property-override = "ignore"
+
+[[tool.ty.overrides]]
+include = ["tests/**", "scripts/**"]
+
+[tool.ty.overrides.rules]
+# Tests and scripts pass duck-typed fakes and patch methods with mocks.
+invalid-argument-type = "ignore"
+missing-attribute = "ignore"
