@@ -47,6 +47,51 @@ _WEBRTC_REFRESH_AFTER = 120
 _WEBRTC_KEEP_WARM = 600
 
 
+def strip_h264_mode0(sdp: str) -> str:
+    """Remove H.264 payload types that use packetization-mode=0 from an offer.
+
+    Battery cameras pick the mode-0 payload type when the browser offers one,
+    then send FU-A fragmented NAL units anyway. The browser's mode-0
+    depacketiser drops those, so the stream arrives and nothing decodes:
+    measured 1,757,262 bytes over 1,626 packets for framesDecoded=1, against
+    189 frames from a camera that answered mode 1. Offering only mode 1 leaves
+    the camera the payload type the browser can actually depacketise, at the
+    same profile.
+    """
+    video = "".join(re.findall(r"^m=video [\s\S]*?(?=^m=|\Z)", sdp, re.MULTILINE))
+    mode0 = set(re.findall(r"a=fmtp:(\d+) [^\r\n]*packetization-mode=0", video))
+    # Keep the offer as is unless a mode 1 payload type is left for the camera.
+    if not mode0 or "packetization-mode=1" not in video:
+        return sdp
+
+    # An rtx payload type is only useful while the type it repairs survives.
+    for rtx, apt in re.findall(r"a=fmtp:(\d+) apt=(\d+)", video):
+        if apt in mode0:
+            mode0.add(rtx)
+
+    # Payload type numbers are per media section, so only touch video.
+    kept_lines = []
+    in_video = False
+    for line in sdp.splitlines(keepends=True):
+        stripped = line.rstrip("\r\n")
+        if stripped.startswith("m="):
+            in_video = stripped.startswith("m=video ")
+            if in_video:
+                parts = stripped.split(" ")
+                head, payloads = parts[:3], parts[3:]
+                ending = line[len(stripped) :]
+                kept = [p for p in payloads if p not in mode0]
+                line = " ".join(head + kept) + ending
+        elif in_video:
+            match = re.match(r"a=(?:rtpmap|fmtp|rtcp-fb):(\d+)[ :]", stripped)
+            if match and match.group(1) in mode0:
+                continue
+        kept_lines.append(line)
+
+    _LOGGER.debug("Stripped packetization-mode=0 payload types %s", sorted(mode0))
+    return "".join(kept_lines)
+
+
 @token_exception_handler
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -409,6 +454,7 @@ class WyzeCameraWebRTCSession:
         if self.websocket is None:
             raise ConnectionError("WebSocket connection not established")
         # Create an offer for Kinesis
+        offer_sdp = strip_h264_mode0(offer_sdp)
         self.sdp_offer = offer_sdp
         offer = {"type": "offer", "sdp": offer_sdp}
         payload = {
