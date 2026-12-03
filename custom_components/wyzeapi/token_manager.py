@@ -13,19 +13,22 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class TokenManager:
-    hass: HomeAssistant = None
-    config_entry: ConfigEntry = None
+    hass: HomeAssistant | None = None
+    config_entry: ConfigEntry | None = None
 
     def __init__(self, hass: HomeAssistant, config_entry: ConfigEntry):
         TokenManager.hass = hass
         TokenManager.config_entry = config_entry
 
     @staticmethod
-    async def token_callback(token: Token = None):
+    async def token_callback(token: Token | None = None):
         _LOGGER.debug("TokenManager: Received new token, updating config entry.")
-        if TokenManager.hass.config_entries.async_entries(DOMAIN):
-            for entry in TokenManager.hass.config_entries.async_entries(DOMAIN):
-                TokenManager.hass.config_entries.async_update_entry(
+        hass = TokenManager.hass
+        if hass is None or token is None:
+            return
+        if hass.config_entries.async_entries(DOMAIN):
+            for entry in hass.config_entries.async_entries(DOMAIN):
+                hass.config_entries.async_update_entry(
                     entry,
                     data={
                         **entry.data,

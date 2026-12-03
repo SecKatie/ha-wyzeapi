@@ -92,7 +92,7 @@ async def test_single_target_after_mode_change_from_home_assistant() -> None:
 
     assert entity.hvac_mode == HVACMode.COOL
     assert _sent_set_points(service) == (None, 70)
-    assert entity.target_temperature == 70
+    assert entity.native_target_temperature == 70
 
 
 @pytest.mark.asyncio
@@ -158,5 +158,5 @@ def test_target_temperature_follows_the_mode(mode, expected) -> None:
     """Heat and cool expose one target; auto and off fall back to the range."""
     entity, _ = _entity(mode)
 
-    assert entity.target_temperature == expected
+    assert entity.native_target_temperature == expected
     assert entity.supported_features & ClimateEntityFeature.TARGET_TEMPERATURE

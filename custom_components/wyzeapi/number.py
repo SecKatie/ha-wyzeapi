@@ -3,7 +3,7 @@
 import logging
 from typing import Any, Callable, List
 
-from homeassistant.components.number import RestoreNumber
+from homeassistant.components.number import NumberMode, RestoreNumber
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
@@ -101,9 +101,9 @@ class WyzeIrrigationQuickrunDuration(RestoreNumber):
         return 1.0  # 1 minute steps
 
     @property
-    def mode(self) -> str:
+    def mode(self) -> NumberMode:
         """Return the mode of the number entity."""
-        return "box"
+        return NumberMode.BOX
 
     @property
     def native_unit_of_measurement(self) -> str:

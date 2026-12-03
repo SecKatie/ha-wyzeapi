@@ -61,12 +61,15 @@ class FakeWyzeAuth:
             raise exceptions.AccessTokenError
         if password == "offline":
             raise config_flow.CannotConnect
+        if password == "rate_limited":
+            raise exceptions.RateLimitError
         if password == "mfa":
             self.challenge = object()
             raise exceptions.TwoFactorAuthenticationEnabled
 
     async def login_with_2fa(self, code):
         assert self.challenge is not None
+        assert self.credentials is not None
         self.codes.append(code)
         if code != f"valid:{self.credentials[0]}":
             raise exceptions.LoginError
@@ -369,7 +372,12 @@ async def test_new_flow_does_not_overwrite_existing_account(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "password,error", [("invalid", "invalid_auth"), ("offline", "cannot_connect")]
+    "password,error",
+    [
+        ("invalid", "invalid_auth"),
+        ("offline", "cannot_connect"),
+        ("rate_limited", "rate_limited"),
+    ],
 )
 async def test_injected_password_errors_allow_retry(env, password, error):
     result = await start(env)
@@ -399,6 +407,7 @@ async def test_import_accepts_initial_yaml_data(env, existing, mfa):
         )
     if existing:
         assert result["reason"] == "already_configured"
+        assert entry is not None
         assert entry.data == credentials("existing@example.com")
     else:
         assert result["type"] is FlowResultType.CREATE_ENTRY

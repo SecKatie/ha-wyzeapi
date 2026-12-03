@@ -4,7 +4,7 @@ from collections.abc import Callable
 import datetime
 import json
 import logging
-from typing import Any
+from typing import Any, cast
 
 from wyzeapy import Wyzeapy
 from wyzeapy.services.air_purifier_service import AirPurifier
@@ -405,7 +405,9 @@ class WyzePlugEnergySensor(RestoreSensor):
         """Update the sensor's state."""
         self._switch = switch
         self.update_energy()
-        self._attr_native_value += self._hourly_energy_usage_added
+        self._attr_native_value = (
+            cast("float", self._attr_native_value) + self._hourly_energy_usage_added
+        )
         self.async_write_ha_state()
 
     @callback
@@ -484,10 +486,12 @@ class WyzePlugDailyEnergySensor(RestoreSensor):
             return
 
         updated_energy = float(new_state.state) - float(old_state.state)
-        self._attr_native_value += updated_energy
+        self._attr_native_value = (
+            cast("float", self._attr_native_value) + updated_energy
+        )
         self.async_write_ha_state()
 
-    async def _async_reset_at_midnight(self, now: datetime) -> None:
+    async def _async_reset_at_midnight(self, now: datetime.datetime) -> None:
         """Reset the daily sensor."""
         self._attr_native_value = 0
         _LOGGER.debug("Resetting daily energy sensor %s to 0", self._switch.mac)
@@ -507,11 +511,12 @@ class WyzePlugDailyEnergySensor(RestoreSensor):
             "sensor", DOMAIN, f"{self._switch.nickname}.energy-{self._switch.mac}"
         )
 
-        self.async_on_remove(
-            async_track_state_change_event(
-                self.hass, [entity_id_total_sensor], self._update_daily_sensor
+        if entity_id_total_sensor is not None:
+            self.async_on_remove(
+                async_track_state_change_event(
+                    self.hass, [entity_id_total_sensor], self._update_daily_sensor
+                )
             )
-        )
 
         self.async_on_remove(
             async_track_time_change(
