@@ -14,6 +14,7 @@ You need **Home Assistant 2026.11.0 or newer**. HACS installs the Wyze library a
 - Sprinkler controller IP address, Wi-Fi network and signal strength show as unknown instead of placeholder values like 192.168.1.100 when Wyze doesn't report them, and the controller no longer shows a placeholder serial number (#1014).
 - The "try again later" login error is now translated into Brazilian Portuguese and Russian (#1013).
 - Home Assistant no longer logs a deprecation warning for this integration at startup. Without this change, the integration would stop loading in Home Assistant 2027.5 (#993).
+- If one camera can't be updated during setup, for example a camera you deleted from your Wyze account, your other cameras still load. Before, every camera disappeared (#909).
 
 [Full comparison](https://github.com/SecKatie/ha-wyzeapi/compare/v0.1.43...v0.1.44)
 
