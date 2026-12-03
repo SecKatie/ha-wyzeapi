@@ -13,6 +13,8 @@ jobs:
   compatibility:
     name: HA ${{ matrix.ha }} / Python ${{ matrix.python }}
     runs-on: ubuntu-latest
+    # The job takes about a minute; a hang would otherwise run for 6 hours.
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
