@@ -121,15 +121,15 @@ class WyzeCamera(CameraEntity):
             self.name,
         )
 
-    @cached_property
+    @property
     def device_info(self) -> DeviceInfo | None:
         """Return the device info."""
-        return {
-            "identifiers": {(DOMAIN, self._camera.mac)},
-            "name": self._camera.nickname,
-            "manufacturer": "WyzeLabs",
-            "model": self._camera.product_model,
-        }
+        return DeviceInfo(
+            identifiers={(DOMAIN, self._camera.mac)},
+            name=self._camera.nickname,
+            manufacturer="WyzeLabs",
+            model=self._camera.product_model,
+        )
 
     @property
     def available(self) -> bool:

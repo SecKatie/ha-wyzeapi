@@ -29,7 +29,7 @@ def pack_l1(flags: int, seq_no: int, data: bytes):
     return result
 
 
-def parse_l1(data: bytes):
+def parse_l1(data: bytes | bytearray):
     if data[0] != 0xAB:
         raise ValueError("Unexpected data")
     flags = data[1]

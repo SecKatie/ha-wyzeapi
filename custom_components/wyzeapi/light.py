@@ -65,7 +65,7 @@ async def async_setup_entry(
 
     bulb_service = await client.bulb_service
 
-    lights = [
+    lights: list[LightEntity] = [
         WyzeLight(bulb_service, light, config_entry)
         for light in await bulb_service.get_bulbs()
     ]
@@ -148,8 +148,8 @@ class WyzeLight(LightEntity):
         options = []
         self._local_control = self._config_entry.options.get(BULB_LOCAL_CONTROL)
 
-        if kwargs.get(ATTR_BRIGHTNESS) is not None:
-            brightness = round((kwargs.get(ATTR_BRIGHTNESS) / 255) * 100)
+        if (ha_brightness := kwargs.get(ATTR_BRIGHTNESS)) is not None:
+            brightness = round((ha_brightness / 255) * 100)
 
             options.append(create_pid_pair(PropertyIDs.BRIGHTNESS, str(brightness)))
 
@@ -166,9 +166,8 @@ class WyzeLight(LightEntity):
                 self._bulb.sun_match = False
                 _LOGGER.debug("Turning off sun match")
 
-        if kwargs.get(ATTR_COLOR_TEMP_KELVIN) is not None:
+        if (color_temp := kwargs.get(ATTR_COLOR_TEMP_KELVIN)) is not None:
             _LOGGER.debug("Setting color temp")
-            color_temp = kwargs.get(ATTR_COLOR_TEMP_KELVIN)
 
             options.append(create_pid_pair(PropertyIDs.COLOR_TEMP, str(color_temp)))
 
@@ -182,14 +181,12 @@ class WyzeLight(LightEntity):
             r, g, b = color_util.color_temperature_to_rgb(color_temp)
             self._bulb.color = color_util.color_rgb_to_hex(int(r), int(g), int(b))
 
-        if kwargs.get(ATTR_HS_COLOR) is not None and (
+        if (hs_color := kwargs.get(ATTR_HS_COLOR)) is not None and (
             self._device_type is DeviceTypes.MESH_LIGHT
             or self._device_type is DeviceTypes.LIGHTSTRIP
         ):
             _LOGGER.debug("Setting color")
-            color = color_util.color_rgb_to_hex(
-                *color_util.color_hs_to_RGB(*kwargs.get(ATTR_HS_COLOR))
-            )
+            color = color_util.color_rgb_to_hex(*color_util.color_hs_to_RGB(*hs_color))
 
             options.extend(
                 [
@@ -283,6 +280,8 @@ class WyzeLight(LightEntity):
     @property
     def hs_color(self):
         """Return the HS color."""
+        if self._bulb.color is None:
+            return None
         return color_util.color_RGB_to_hs(
             *color_util.rgb_hex_to_rgb_list(self._bulb.color)
         )
@@ -390,7 +389,6 @@ class WyzeCamerafloodlight(LightEntity):
         self._service = camera_service
         self._light_type = light_type
         self._attr_unique_id = f"{self._device.mac}-{self._light_type}"
-        self._is_on = self._device.floodlight
 
     @token_exception_handler
     async def async_turn_on(self, **kwargs) -> None:
@@ -402,7 +400,9 @@ class WyzeCamerafloodlight(LightEntity):
         except ClientConnectionError as err:
             raise HomeAssistantError(err) from err
         else:
-            self._is_on = True
+            # Optimistic: is_on reads the camera object, which the next poll
+            # would otherwise only refresh up to INTERVAL seconds from now.
+            self._device.floodlight = True
             self._just_updated = True
             self.async_schedule_update_ha_state()
 
@@ -416,9 +416,14 @@ class WyzeCamerafloodlight(LightEntity):
         except ClientConnectionError as err:
             raise HomeAssistantError(err) from err
         else:
-            self._is_on = False
+            self._device.floodlight = False
             self._just_updated = True
             self.async_schedule_update_ha_state()
+
+    @property
+    def available(self) -> bool:
+        """An offline camera cannot switch its light."""
+        return self._device.available
 
     @property
     def is_on(self):

@@ -7,13 +7,13 @@ import logging
 from aiohttp.client_exceptions import ClientConnectorError
 from homeassistant.config_entries import ConfigEntry, ConfigEntryNotReady, SOURCE_IMPORT
 from homeassistant.const import CONF_USERNAME, CONF_PASSWORD
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.check_config import HomeAssistantConfig
 from homeassistant.components import bluetooth
 from wyzeapy import Wyzeapy
-from wyzeapy.exceptions import AccessTokenError
+from wyzeapy.exceptions import AccessTokenError, RateLimitError
 from wyzeapy.wyze_auth_lib import Token
 
 from .const import (
@@ -47,6 +47,10 @@ PLATFORMS = [
 ]  # Fixme: Re add scene
 _LOGGER = logging.getLogger(__name__)
 
+# Wyze's login rate limit lasts hours. HA's default setup backoff stops
+# growing at 10 minutes, and every retry hits Wyze again.
+RATE_LIMIT_RETRY_AFTER = 3600  # seconds
+
 
 # noinspection PyUnusedLocal
 async def async_setup(
@@ -62,6 +66,8 @@ async def async_setup(
 
     # noinspection SpellCheckingInspection
     domainconfig = config.get(DOMAIN)
+    if domainconfig is None:
+        return True
     # pylint: disable=logging-not-lazy
     _LOGGER.debug(
         "Importing config information for %s from configuration.yml"
@@ -71,10 +77,9 @@ async def async_setup(
         _LOGGER.debug("Found existing config entries")
         for entry in hass.config_entries.async_entries(DOMAIN):
             if entry:
-                entry_data = entry.as_dict().get("data")
                 hass.config_entries.async_update_entry(
                     entry,
-                    data=entry_data,
+                    data=dict(entry.data),
                 )
                 break
     else:
@@ -112,12 +117,12 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         token = Token(
             config_entry.data.get(ACCESS_TOKEN),
             config_entry.data.get(REFRESH_TOKEN),
-            float(config_entry.data.get(REFRESH_TIME)),
+            float(config_entry.data[REFRESH_TIME]),
         )
     a_tkn_manager = TokenManager(hass, config_entry)
     client.register_for_token_callback(a_tkn_manager.token_callback)
-    # We should probably try/catch here to invalidate the login credentials and throw a notification if we cannot get
-    # a login with the token
+    # Wyze errors here can still become a setup retry or reauth. Once the
+    # platforms are forwarded, Home Assistant only logs their setup errors.
     try:
         await client.login(
             config_entry.data.get(CONF_USERNAME),
@@ -126,22 +131,33 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
             api_key,
             token,
         )
+        register_reauth_on_auth_failure(hass, config_entry, client)
+
+        hass.data[DOMAIN][config_entry.entry_id] = {
+            CONF_CLIENT: client,
+            "key_id": KEY_ID,
+            "api_key": API_KEY,
+            "coordinators": {},
+        }
+        await setup_coordinators(hass, config_entry, client)
+
+        # Fetch the device list before the platforms set up, so they read it
+        # from wyzeapy's cache instead of each calling Wyze.
+        mac_addresses = await client.unique_device_ids
+        hms_service = await client.hms_service
     except ClientConnectorError as e:
-        raise ConfigEntryNotReady("Unable to login due to network issues.") from e
+        raise ConfigEntryNotReady("Unable to reach Wyze due to network issues.") from e
+    except RateLimitError as e:
+        raise ConfigEntryNotReady(
+            "Wyze is rate limiting this network; retrying in an hour.",
+            retry_after=RATE_LIMIT_RETRY_AFTER,
+        ) from e
     except AccessTokenError as e:
         _LOGGER.error(
             "Wyzeapi: Could not login. Please re-login through integration configuration"
         )
         _LOGGER.error(e)
         raise ConfigEntryAuthFailed("Unable to login, please re-login.") from None
-
-    hass.data[DOMAIN][config_entry.entry_id] = {
-        CONF_CLIENT: client,
-        "key_id": KEY_ID,
-        "api_key": API_KEY,
-        "coordinators": {},
-    }
-    await setup_coordinators(hass, config_entry, client)
 
     options_dict = {
         BULB_LOCAL_CONTROL: config_entry.options.get(
@@ -152,11 +168,8 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
 
     await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
 
-    mac_addresses = await client.unique_device_ids
-
     mac_addresses.add(WYZE_NOTIFICATION_TOGGLE)
 
-    hms_service = await client.hms_service
     hms_id = hms_service.hms_id
     if hms_id is not None:
         mac_addresses.add(hms_id)
@@ -177,13 +190,34 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     return True
 
 
+def register_reauth_on_auth_failure(
+    hass: HomeAssistant, config_entry: ConfigEntry, client: Wyzeapy
+) -> None:
+    """Start reauth when Wyze rejects the refresh token while running.
+
+    The rejection happens inside wyzeapy's background update loops, where no
+    exception reaches Home Assistant, so wyzeapy reports it through this
+    callback instead. wyzeapy stops calling Wyze until the user logs in again.
+    Registered after login, so a rejection during login only raises
+    ConfigEntryAuthFailed above.
+    """
+
+    @callback
+    def start_reauth() -> None:
+        config_entry.async_start_reauth(hass)
+
+    client.register_for_auth_failure_callback(start_reauth)
+    config_entry.async_on_unload(
+        lambda: client.unregister_for_auth_failure_callback(start_reauth)
+    )
+
+
 async def options_update_listener(hass: HomeAssistant, config_entry: ConfigEntry):
     """Handle options update."""
     _LOGGER.debug("Updated options")
-    entry_data = config_entry.as_dict().get("data")
     hass.config_entries.async_update_entry(
         config_entry,
-        data=entry_data,
+        data=dict(config_entry.data),
     )
     _LOGGER.debug("Reload entry: " + config_entry.entry_id)
     await hass.config_entries.async_reload(config_entry.entry_id)
