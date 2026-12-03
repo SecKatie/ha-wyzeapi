@@ -30,7 +30,7 @@ dev = [
     "aiohasupervisor==0.11.0",
     "aiousbwatcher==1.1.2",
     "habluetooth==7.2.1",
-    "numpy==2.3.2",
+    "numpy==2.5.5",
     "PyTurboJPEG==1.8.3",
     "serialx==1.15.1",
     "pytest>=8.0.0,<10.0.0",
