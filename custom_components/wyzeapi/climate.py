@@ -361,8 +361,9 @@ class WyzeThermostat(ClimateEntity):
     @property
     def supported_features(self) -> ClimateEntityFeature:
         # Advertise both: HA's frontend shows the single control whenever
-        # target_temperature is set (heat/cool) and the range otherwise, while
-        # range-based service calls keep validating in every mode.
+        # native_target_temperature is set (heat/cool) and the range
+        # otherwise, while range-based service calls keep validating in
+        # every mode.
         return (
             ClimateEntityFeature.TARGET_TEMPERATURE
             | ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
