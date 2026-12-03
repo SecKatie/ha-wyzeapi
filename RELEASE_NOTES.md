@@ -1,3 +1,21 @@
+# 0.1.44
+
+This release keeps your Wyze credentials out of debug logs, makes bulb local control recover on its own, and updates the Wyze library to 0.9.3.
+
+## Before updating
+
+You need **Home Assistant 2026.11.0 or newer**. HACS installs the Wyze library automatically. After updating, restart Home Assistant.
+
+## What's changed
+
+- Debug logs no longer include your API key and key ID, the login token some requests send in a header, 2FA codes, lock Bluetooth tokens or bulb local control keys, so they're safer to attach to bug reports (#1014).
+- Entering a wrong 2FA code shows "Invalid authentication" instead of an unexpected error (#1014).
+- Color bulbs and light strips with local control pick up a new IP address after it changes, and try local control again 5 minutes after a failure instead of using the cloud until Home Assistant restarts. A bulb that doesn't answer locally switches to the cloud after 5 seconds instead of hanging (#1014).
+- Sprinkler controller IP address, Wi-Fi network and signal strength show as unknown instead of placeholder values like 192.168.1.100 when Wyze doesn't report them, and the controller no longer shows a placeholder serial number (#1014).
+- The "try again later" login error is now translated into Brazilian Portuguese and Russian (#1013).
+
+[Full comparison](https://github.com/SecKatie/ha-wyzeapi/compare/v0.1.43...v0.1.44)
+
 # 0.1.43
 
 This release handles Wyze rate limits more gracefully and updates the Wyze library to 0.9.2.

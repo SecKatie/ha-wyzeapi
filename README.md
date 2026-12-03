@@ -39,7 +39,7 @@ After you have done that if you feel like my work has been valuable to you I wel
 Home Assistant **2026.11.0 or newer**. HACS installs the Wyze library
 automatically.
 
-See [what changed in 0.1.43](RELEASE_NOTES.md) before updating.
+See [what changed in 0.1.44](RELEASE_NOTES.md) before updating.
 
 ## Installation (HACS) - Highly Recommended
 
