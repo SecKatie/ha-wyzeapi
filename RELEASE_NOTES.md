@@ -1,6 +1,6 @@
 # 0.1.44
 
-This release keeps your Wyze credentials out of debug logs, makes bulb local control recover on its own, and updates the Wyze library to 0.9.3.
+This release fixes camera live view after Wyze's streaming credentials expire, keeps your Wyze credentials out of debug logs, makes bulb local control recover on its own, and updates the Wyze library to 0.9.3.
 
 ## Before updating
 
@@ -15,6 +15,8 @@ You need **Home Assistant 2026.11.0 or newer**. HACS installs the Wyze library a
 - The "try again later" login error is now translated into Brazilian Portuguese and Russian (#1013).
 - Home Assistant no longer logs a deprecation warning for this integration at startup. Without this change, the integration would stop loading in Home Assistant 2027.5 (#993).
 - If one camera can't be updated during setup, for example a camera you deleted from your Wyze account, your other cameras still load. Before, every camera disappeared (#909).
+- Camera live view no longer fails because Wyze's streaming credentials expired. The integration fetches fresh credentials when you open a camera and keeps them current for ten minutes after you view it, without calling Wyze for cameras nobody is watching (#1016).
+- The Wyze Light Strip Pro has six more effects: Marquee, Color Focus, Water, Sea Wave, Shooting Star and Starlight (#989).
 
 [Full comparison](https://github.com/SecKatie/ha-wyzeapi/compare/v0.1.43...v0.1.44)
 
