@@ -14,7 +14,7 @@ from wyzeapy.services.bulb_service import Bulb
 from wyzeapy.services.camera_service import Camera
 from wyzeapy.services.switch_service import Switch
 from wyzeapy.services.wall_switch_service import WallSwitch, WallSwitchService
-from wyzeapy.types import Device, DeviceTypes, Event
+from wyzeapy.types import Device, DeviceTypes
 
 from homeassistant.components.automation import (
     automations_with_device,
@@ -78,7 +78,7 @@ async def async_setup_entry(
     :return:
     """
 
-    _LOGGER.debug("""Creating new WyzeApi light component""")
+    _LOGGER.debug("Creating new WyzeApi switch component")
     client: Wyzeapy = hass.data[DOMAIN][config_entry.entry_id][CONF_CLIENT]
     switch_service = await client.switch_service
     wall_switch_service = await client.wall_switch_service
@@ -111,19 +111,19 @@ async def async_setup_entry(
         for switch in await wall_switch_service.get_switches()
     )
 
-    camera_switches = await camera_service.get_cameras()
-    for switch in camera_switches:
+    cameras = await camera_service.get_cameras()
+    for camera in cameras:
         # Notification toggle switch
-        if switch.product_model not in NOTIFICATION_SWITCH_UNSUPPORTED:
-            switches.append(WyzeCameraNotificationSwitch(camera_service, switch))
+        if camera.product_model not in NOTIFICATION_SWITCH_UNSUPPORTED:
+            switches.append(WyzeCameraNotificationSwitch(camera_service, camera))
 
         # IoT Power switch
-        if switch.product_model not in POWER_SWITCH_UNSUPPORTED:
-            switches.append(WyzeSwitch(camera_service, switch))
+        if camera.product_model not in POWER_SWITCH_UNSUPPORTED:
+            switches.append(WyzeSwitch(camera_service, camera))
 
         # Motion toggle switch
-        if switch.product_model not in MOTION_SWITCH_UNSUPPORTED:
-            switches.append(WyzeCameraMotionSwitch(camera_service, switch))
+        if camera.product_model not in MOTION_SWITCH_UNSUPPORTED:
+            switches.append(WyzeCameraMotionSwitch(camera_service, camera))
 
     switches.append(WyzeNotifications(client))
 
@@ -158,7 +158,69 @@ async def async_setup_entry(
             hass, config_entry, devices_to_migrate, device_registry
         )
 
+    for camera in cameras:
+        _register_camera_updates(hass, config_entry, camera_service, camera)
+    if cameras:
+        await camera_service.start_update_manager()
+
     async_add_entities(switches, False)
+
+
+def _register_camera_updates(
+    hass: HomeAssistant,
+    config_entry: ConfigEntry,
+    service: CameraService,
+    camera: Camera,
+) -> None:
+    """Refresh camera controls even when the power entity is absent or disabled."""
+    last_event_ts = 0
+    active = True
+
+    @callback
+    def publish_update(updated: Camera) -> None:
+        nonlocal last_event_ts
+        if not active:
+            return
+
+        async_dispatcher_send(hass, f"{CAMERA_UPDATED}-{updated.mac}", updated)
+        previous_event_ts = last_event_ts
+        last_event_ts = updated.last_event_ts
+        if not previous_event_ts or previous_event_ts == last_event_ts:
+            return
+        if (event := updated.last_event) is None:
+            return
+
+        screenshot_url = None
+        video_url = None
+        ai_tag_list = []
+        for resource in event.file_list:
+            ai_tag_list.extend(resource["ai_tag_list"])
+            if resource["type"] == 1:
+                screenshot_url = resource["url"]
+            elif resource["type"] == 2:
+                video_url = resource["url"]
+        _LOGGER.debug("Camera: %s has a new event", updated.nickname)
+        hass.bus.async_fire(
+            WYZE_CAMERA_EVENT,
+            {
+                "device_name": updated.nickname,
+                "device_mac": updated.mac,
+                "ai_tag_list": ai_tag_list,
+                "tag_list": event.tag_list,
+                "event_screenshot": screenshot_url,
+                "event_video": video_url,
+            },
+        )
+
+    @callback
+    def unregister() -> None:
+        nonlocal active
+        active = False
+        service.unregister_updater(camera)
+
+    camera.callback_function = publish_update
+    service.register_updater(camera, 30)
+    config_entry.async_on_unload(unregister)
 
 
 async def async_migrate_switch_data(
@@ -314,7 +376,6 @@ class WyzeSwitch(SwitchEntity):
     _on: bool
     _available: bool
     _just_updated = False
-    _old_event_ts: int = 0  # preload with 0 so that we know when it's been updated
     _attr_should_poll = False
 
     def __init__(
@@ -326,9 +387,7 @@ class WyzeSwitch(SwitchEntity):
         self._device: Camera | Switch | WallSwitch = device
         self._service: _SwitchService = service
 
-        if type(self._device) is Camera:
-            self._device = Camera(self._device.raw_dict)
-        elif type(self._device) is Switch:
+        if type(self._device) is Switch:
             self._device = Switch(self._device.raw_dict)
 
     @property
@@ -441,58 +500,31 @@ class WyzeSwitch(SwitchEntity):
             self._just_updated = False
 
     @callback
-    def async_update_callback(self, switch: Switch):
+    def async_update_callback(self, switch: Camera | Switch | WallSwitch) -> None:
         """Update the switch's state."""
         self._device = switch
-        async_dispatcher_send(
-            self.hass,
-            f"{CAMERA_UPDATED}-{switch.mac}",
-            switch,
-        )
         self.async_schedule_update_ha_state()
-        # if the switch is from a camera, lets check for new events
-        if isinstance(switch, Camera):
-            if (
-                self._old_event_ts > 0
-                and self._old_event_ts != switch.last_event_ts
-                and switch.last_event is not None
-            ):
-                event: Event = switch.last_event
-                # The screenshot/video urls are not always in the same positions in the lists, so we have to loop
-                # through them
-                _screenshot_url = None
-                _video_url = None
-                _ai_tag_list = []
-                for resource in event.file_list:
-                    _ai_tag_list = _ai_tag_list + resource["ai_tag_list"]
-                    if resource["type"] == 1:
-                        _screenshot_url = resource["url"]
-                    elif resource["type"] == 2:
-                        _video_url = resource["url"]
-                _LOGGER.debug("Camera: %s has a new event", switch.nickname)
-                self.hass.bus.fire(
-                    WYZE_CAMERA_EVENT,
-                    {
-                        "device_name": switch.nickname,
-                        "device_mac": switch.mac,
-                        "ai_tag_list": _ai_tag_list,
-                        "tag_list": event.tag_list,
-                        "event_screenshot": _screenshot_url,
-                        "event_video": _video_url,
-                    },
-                )
-            self._old_event_ts = switch.last_event_ts
 
     async def async_added_to_hass(self) -> None:
         """Subscribe to update events."""
-        self._device.callback_function = self.async_update_callback
-        self._service.register_updater(self._device, 30)
-        await self._service.start_update_manager()
-        return await super().async_added_to_hass()
+        if isinstance(self._device, Camera):
+            self.async_on_remove(
+                async_dispatcher_connect(
+                    self.hass,
+                    f"{CAMERA_UPDATED}-{self._device.mac}",
+                    self.async_update_callback,
+                )
+            )
+        else:
+            self._device.callback_function = self.async_update_callback
+            self._service.register_updater(self._device, 30)
+            await self._service.start_update_manager()
+        await super().async_added_to_hass()
 
     async def async_will_remove_from_hass(self) -> None:
-        """Unregister updated on removal."""
-        self._service.unregister_updater(self._device)
+        """Unregister the updater for a plug or wall switch on removal."""
+        if not isinstance(self._device, Camera):
+            self._service.unregister_updater(self._device)
 
 
 class WyzeCameraNotificationSwitch(SwitchEntity):

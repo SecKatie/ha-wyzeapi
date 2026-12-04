@@ -9,7 +9,7 @@
   "documentation": "https://github.com/SecKatie/ha-wyzeapi#readme",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/SecKatie/ha-wyzeapi/issues",
-  "loggers": ["custom_components.wyzeapi"],
+  "loggers": ["custom_components.wyzeapi", "wyzeapy.services.update_manager"],
   "requirements": [
     "wyzeapy>=0.9.3,<0.10.0",
     "websockets"
