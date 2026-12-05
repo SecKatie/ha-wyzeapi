@@ -29,3 +29,9 @@ DEFAULT_LOCAL_CONTROL = True
 YDBLE_LOCK_STATE_UUID = "00002220-0000-6b63-6f6c-2e6b636f6f6c"
 YDBLE_UART_RX_UUID = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
 YDBLE_UART_TX_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
+# Without this declaration the lock hangs up ~6s after connecting.
+YDBLE_CON_TYPE_UUID = "00002250-0000-6b63-6f6c-2e6b636f6f6c"
+YDBLE_CON_TYPE_PLAINTEXT = b"10000000000loock"
+# The lock accepts one connection at a time, so release it or the phone app is locked out.
+BOLT_COMMAND_DISCONNECT_SECONDS = 3
+BOLT_COMMAND_TIMEOUT_SECONDS = 30
