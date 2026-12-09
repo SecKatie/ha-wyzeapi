@@ -48,7 +48,7 @@ from .token_manager import token_exception_handler
 
 _LOGGER = logging.getLogger(__name__)
 ATTRIBUTION = "Data provided by Wyze"
-SCAN_INTERVAL = timedelta(seconds=30)
+SCAN_INTERVAL = timedelta(seconds=60)
 OUTDOOR_PLUGS = "WLPPO"
 OUTDOOR_PLUG_INDIVUAL_OUTLETS = "WLPPO-SUB"
 MOTION_SWITCH_UNSUPPORTED = [
@@ -125,8 +125,6 @@ async def async_setup_entry(
         if camera.product_model not in MOTION_SWITCH_UNSUPPORTED:
             switches.append(WyzeCameraMotionSwitch(camera_service, camera))
 
-    switches.append(WyzeNotifications(client))
-
     bulb_switches = await bulb_service.get_bulbs()
     switches.extend(
         WzyeLightstripSwitch(bulb_service, bulb)
@@ -164,6 +162,7 @@ async def async_setup_entry(
         await camera_service.start_update_manager()
 
     async_add_entities(switches, False)
+    async_add_entities([WyzeNotifications(client)], True)
 
 
 def _register_camera_updates(
@@ -283,7 +282,7 @@ async def async_migrate_switch_data(
 class WyzeNotifications(SwitchEntity):
     """Class for notification switch."""
 
-    _attr_should_poll = False
+    _attr_should_poll = True
     _attr_name = "Wyze Notifications"
 
     def __init__(self, client: Wyzeapy) -> None:
