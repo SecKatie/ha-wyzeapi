@@ -161,8 +161,8 @@ async def async_setup_entry(
     if cameras:
         await camera_service.start_update_manager()
 
-    async_add_entities(switches, False)
     async_add_entities([WyzeNotifications(client)], True)
+    async_add_entities(switches, False)
 
 
 def _register_camera_updates(
