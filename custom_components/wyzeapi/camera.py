@@ -317,9 +317,6 @@ class WyzeCamera(CameraEntity):
             # The first view after the camera sat idle lands here. Never hand the
             # browser expired TURN credentials; fetch now and let it retry.
             self._async_schedule_webrtc_config_refresh()
-            raise HomeAssistantError(
-                "Wyze streaming credentials are refreshing; retry shortly"
-            )
 
         config = self._cached_config
 
