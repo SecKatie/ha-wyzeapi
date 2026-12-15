@@ -22,6 +22,7 @@ from homeassistant.components.camera.webrtc import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_track_time_interval
@@ -32,7 +33,9 @@ from websockets.asyncio.client import connect as websocket_connect
 from wyzeapy import Wyzeapy, CameraService
 from wyzeapy.services.camera_service import Camera, DEVICEMGMT_API_MODELS
 
+from .agora import lake_entities
 from .const import CAMERA_UPDATED, CAMERAS_WITH_BATTERIES, CONF_CLIENT, DOMAIN
+from .lake import LAKE_API_MODELS, async_get_lake_stream_info, async_get_waypoints
 from .token_manager import token_exception_handler
 
 _LOGGER = logging.getLogger(__name__)
@@ -133,6 +136,10 @@ async def async_setup_entry(
         cameras.extend([WyzeCamera(camera_service, device)])
 
     for camera in cameras:
+        if camera.is_lake:
+            # Agora cameras get credentials on demand from the card; there is
+            # no WebRTC config to pre-seed.
+            continue
         # Pre-seed the ICE server config by fetching it during setup, so the frontend can collect ICE servers before the offer
         try:
             await camera.config_fetch()
@@ -160,7 +167,12 @@ class WyzeCamera(CameraEntity):
         self._attr_unique_id = camera.mac
         self.brand = "Wyze"
         self.model = camera.product_model
-        self.supported_features = CameraEntityFeature.STREAM
+        # Agora ("lake") cameras never answer HA's WebRTC offer; they play in
+        # the wyze-agora-card instead, so only offer STREAM to the others.
+        self.is_lake = camera.product_model in LAKE_API_MODELS
+        self.supported_features = (
+            CameraEntityFeature(0) if self.is_lake else CameraEntityFeature.STREAM
+        )
         self._webrtc_provider = None
         self.sessions: dict[str, WyzeCameraWebRTCSession] = {}
         self._pending_candidates: dict[str, list[RTCIceCandidateInit]] = {}
@@ -169,6 +181,9 @@ class WyzeCamera(CameraEntity):
         self._last_viewed_at: float | None = None
         self._config_lock = asyncio.Lock()
         self._config_task: asyncio.Task | None = None
+        # Last still image fetched, so an expired Wyze link never blanks it.
+        self._still_url: str | None = None
+        self._still_image: bytes | None = None
 
     async def config_fetch(self) -> dict:
         """Refresh the cache atomically; a failed fetch must not renew its age."""
@@ -179,6 +194,24 @@ class WyzeCamera(CameraEntity):
             self._cached_config_at = monotonic()
         _LOGGER.debug("Refreshed WebRTC configuration for camera %s", self.name)
         return config
+
+    async def async_agora_stream_info(self) -> dict:
+        """Return fresh Agora credentials for the wyze-agora-card."""
+        if not self.is_lake:
+            raise HomeAssistantError(f"{self.name} does not stream via Agora")
+        async with asyncio.timeout(20):
+            info = await async_get_lake_stream_info(
+                self._camera_service, self._camera
+            )
+        _LOGGER.debug("Fetched Agora stream credentials for camera %s", self.name)
+        return info
+
+    async def async_agora_waypoints(self) -> list[dict]:
+        """Return the waypoints saved in the Wyze app for this camera."""
+        if not self.is_lake:
+            raise HomeAssistantError(f"{self.name} does not stream via Agora")
+        async with asyncio.timeout(20):
+            return await async_get_waypoints(self._camera_service, self._camera)
 
     async def _async_refresh_webrtc_config(self) -> None:
         """Keep short-lived relay credentials ready for the synchronous callback."""
@@ -247,6 +280,18 @@ class WyzeCamera(CameraEntity):
 
     async def async_added_to_hass(self) -> None:
         """Listen for camera updates."""
+        if self.is_lake:
+            entities = lake_entities(self.hass)
+            entities[self.entity_id] = self
+            self.async_on_remove(lambda: entities.pop(self.entity_id, None))
+            self.async_on_remove(
+                async_dispatcher_connect(
+                    self.hass,
+                    f"{CAMERA_UPDATED}-{self._camera.mac}",
+                    self.handle_camera_update,
+                )
+            )
+            return
         self.async_on_remove(
             async_dispatcher_connect(
                 self.hass,
@@ -299,12 +344,77 @@ class WyzeCamera(CameraEntity):
         # Return None so HA omits/marks the attribute as unknown instead of crashing.
         return None
 
+    def _latest_still_url(self) -> str | None:
+        """Newest image Wyze has for this camera: its thumbnail or last event."""
+        candidates: list[tuple[int, str]] = []
+        params = getattr(self._camera, "device_params", None) or {}
+        thumbs = params.get("camera_thumbnails") or {}
+        if thumbs.get("thumbnails_url"):
+            candidates.append(
+                (int(thumbs.get("thumbnails_ts") or 0), thumbs["thumbnails_url"])
+            )
+        event = getattr(self._camera, "last_event", None)
+        for file in getattr(event, "file_list", None) or []:
+            # Type 1 is the event's still image; type 2 is its video clip.
+            if file.get("type") == 1 and file.get("url"):
+                candidates.append((int(getattr(event, "event_ts", 0) or 0), file["url"]))
+        return max(candidates)[1] if candidates else None
+
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
     ) -> bytes | None:
-        """Return bytes of camera image.
-        Currently not implemented"""
-        return None
+        """Return the latest still Wyze has for this camera.
+
+        Wyze image links are not the picture itself: asked with the account's
+        token, they answer with a download link that lasts a few minutes. Keep
+        the last image so a link that fails does not blank the picture.
+        """
+        url = self._latest_still_url()
+        if url is None or url == self._still_url:
+            return self._still_image
+        try:
+            image = await self._fetch_still(url)
+        except Exception as err:  # noqa: BLE001 - never break the entity
+            # Log the type only; the links carry signed tokens.
+            _LOGGER.debug(
+                "Still image fetch for %s failed (%s)", self.name, type(err).__name__
+            )
+            return self._still_image
+        if image is None:
+            return self._still_image
+        self._still_url = url
+        self._still_image = image
+        return image
+
+    async def _fetch_still(self, url: str) -> bytes | None:
+        """Resolve a Wyze image link to its download link, then fetch it."""
+        session = async_get_clientsession(self.hass)
+        token = self._camera_service._auth_lib.require_token().access_token
+        headers = {"wyze-authorization": token, "client-name": "my.wyze.com"}
+        async with asyncio.timeout(10):
+            async with session.get(url, headers=headers) as response:
+                if response.status != 200:
+                    _LOGGER.debug(
+                        "Still image link for %s returned HTTP %s",
+                        self.name,
+                        response.status,
+                    )
+                    return None
+                if response.content_type.startswith("image/"):
+                    return await response.read()
+                download = await response.json(content_type=None)
+            if not isinstance(download, str) or not download.startswith("https://"):
+                _LOGGER.debug("Still image link for %s gave no download", self.name)
+                return None
+            async with session.get(download) as response:
+                if response.status != 200:
+                    _LOGGER.debug(
+                        "Still image download for %s returned HTTP %s",
+                        self.name,
+                        response.status,
+                    )
+                    return None
+                return await response.read()
 
     def _async_get_webrtc_client_configuration(self) -> WebRTCClientConfiguration:
         """Return the WebRTC client configuration for this camera, including ICE servers."""

@@ -28,6 +28,7 @@ from .const import (
     KEY_ID,
     API_KEY,
 )
+from .agora import async_register_agora_frontend
 from .coordinator import WyzeLockBoltCoordinator
 from .token_manager import TokenManager
 
@@ -166,6 +167,8 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     }
     hass.config_entries.async_update_entry(config_entry, options=options_dict)
 
+    # Before the camera platform, so the card can load when entities appear.
+    await async_register_agora_frontend(hass)
     await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
 
     mac_addresses.add(WYZE_NOTIFICATION_TOGGLE)
