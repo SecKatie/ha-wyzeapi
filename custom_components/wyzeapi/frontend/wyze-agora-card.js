@@ -36,6 +36,8 @@ const OVERLAY_CSS = `
   .pad .waypoint[hidden] { display: none; }
   .caption { position: fixed; right: 24px; bottom: 196px; width: 164px; text-align: center; color: #fff; font: 13px system-ui, sans-serif; text-shadow: 0 1px 2px #000; }
   .caption:empty { display: none; }
+  .sound { position: fixed; top: 16px; right: 72px; width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(255, 255, 255, 0.15); color: #fff; font: 20px system-ui, sans-serif; cursor: pointer; }
+  .sound.on { background: rgba(255, 255, 255, 0.4); }
   .close { position: fixed; top: 16px; right: 16px; width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(255, 255, 255, 0.15); color: #fff; font: 24px system-ui, sans-serif; cursor: pointer; }
 `;
 
@@ -110,6 +112,7 @@ class WyzeAgoraCard extends HTMLElement {
 
   _build() {
     this._built = true;
+    this._audioTracks = new Map();
     this.attachShadow({ mode: "open" });
     const style = document.createElement("style");
     style.textContent = `:host { display: block; }${PLAYER_CSS}
@@ -153,6 +156,11 @@ class WyzeAgoraCard extends HTMLElement {
     this._wrap.style.width = `min(94vw, calc(90vh * ${ratio}))`;
     backdrop.appendChild(this._wrap);
     backdrop.appendChild(close);
+    const sound = document.createElement("button");
+    sound.className = "sound";
+    sound.addEventListener("click", () => this._setSound(!this._soundOn));
+    backdrop.appendChild(sound);
+    this._soundButton = sound;
     if (this._config.controls !== false) {
       backdrop.appendChild(this._buildPad());
       this._caption = document.createElement("div");
@@ -184,7 +192,8 @@ class WyzeAgoraCard extends HTMLElement {
     document.body.appendChild(host);
     this._overlay = host;
     this._resumeVideo();
-    this._setSound(true);
+    // Sound starts off each time; the speaker button turns it on.
+    this._setSound(false);
   }
 
   _collapse() {
@@ -202,6 +211,7 @@ class WyzeAgoraCard extends HTMLElement {
     this._overlay = null;
     this._caption = null;
     this._waypointButton = null;
+    this._soundButton = null;
     clearTimeout(this._captionTimer);
     this._placeholder = null;
     this._resumeVideo();
@@ -344,10 +354,23 @@ class WyzeAgoraCard extends HTMLElement {
     });
   }
 
-  // Camera sound plays only in the enlarged view.
+  // Sound plays only in the enlarged view, and only after the speaker
+  // button turns it on. The camera can send more than one audio track.
   _setSound(on) {
-    const track = this._audioTrack;
-    if (!track) return;
+    this._soundOn = Boolean(on && this._overlay);
+    for (const track of this._audioTracks.values()) {
+      this._playAudio(track, this._soundOn);
+    }
+    const button = this._soundButton;
+    if (button) {
+      button.textContent = this._soundOn ? "🔊" : "🔇";
+      button.classList.toggle("on", this._soundOn);
+      button.setAttribute("aria-pressed", String(this._soundOn));
+      button.setAttribute("aria-label", this._soundOn ? "Turn sound off" : "Turn sound on");
+    }
+  }
+
+  _playAudio(track, on) {
     try {
       if (on) {
         track.play();
@@ -424,11 +447,16 @@ class WyzeAgoraCard extends HTMLElement {
         user.videoTrack.play(this._player, { fit: "contain" });
         this._fitToVideo();
       } else if (mediaType === "audio") {
-        // Browsers block sound until the user clicks, so keep the track and
-        // play it only in the enlarged view, which a click opens.
-        this._audioTrack = user.audioTrack;
-        if (this._overlay) this._setSound(true);
+        // Keep every audio track silent unless sound is on.
+        this._audioTracks.set(user.uid, user.audioTrack);
+        this._playAudio(user.audioTrack, Boolean(this._soundOn));
       }
+    });
+    client.on("user-unpublished", (user, mediaType) => {
+      if (mediaType === "audio") this._audioTracks.delete(user.uid);
+    });
+    client.on("user-left", (user) => {
+      this._audioTracks.delete(user.uid);
     });
     client.on("user-joined", (user) => {
       console.info("wyze-agora-card: user joined the channel", user.uid);
@@ -554,7 +582,8 @@ class WyzeAgoraCard extends HTMLElement {
     // while leave() is awaiting, and we must not null out the new client.
     const client = this._client;
     this._client = null;
-    this._audioTrack = null;
+    for (const track of this._audioTracks.values()) this._playAudio(track, false);
+    this._audioTracks.clear();
     try {
       if (client) await client.leave();
     } catch (e) {

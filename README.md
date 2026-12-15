@@ -78,8 +78,9 @@ entity: camera.cam_pan_v4
 
 Replace `camera.cam_pan_v4` with your camera's entity id. Optionally add
 `resolution: 360p` to ask the camera for a lower resolution, as my.wyze.com does;
-otherwise the camera picks its own. Click the video to enlarge it
-with the camera's sound; closing the large view mutes it again. The large view
+otherwise the camera picks its own. Click the video to enlarge it. The card
+stays silent; in the large view, the speaker button turns the camera's sound
+on and off, and it starts off each time the view opens. The large view
 has arrow buttons that turn the camera while you hold them (the keyboard's arrow
 keys work too); add `controls: false` to hide them. The middle button moves the
 camera to the next waypoint on each press. The card reads the waypoints saved
