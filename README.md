@@ -64,6 +64,48 @@ See [what changed in 0.1.44](RELEASE_NOTES.md) before updating.
     * Switches: https://www.home-assistant.io/integrations/switch/
     * Camera motion sensors: https://www.home-assistant.io/integrations/binary_sensor/
 
+### Live view for the Wyze Cam Pan v4 and Solar Cam Pan
+
+These cameras stream through Agora instead of WebRTC, so Home Assistant's
+built-in camera view cannot play them. Add the card this integration ships to a
+dashboard instead: Edit dashboard → Add card → **Wyze Agora Camera**, which
+opens a visual editor, or Manual with this YAML:
+
+```yaml
+type: custom:wyze-agora-card
+entity: camera.cam_pan_v4
+```
+
+Replace `camera.cam_pan_v4` with your camera's entity id. Optionally add
+`resolution: 360p` to ask the camera for a lower resolution, as my.wyze.com does;
+otherwise the camera picks its own. Click the video to enlarge it. The card
+stays silent; in the large view, the speaker button turns the camera's sound
+on and off, and it starts off each time the view opens. The large view
+has arrow buttons that turn the camera while you hold them (the keyboard's arrow
+keys work too); add `controls: false` to hide them. The middle button moves the
+camera to the next waypoint on each press. The card reads the waypoints saved
+in the Wyze app from Wyze's cloud, so changes made in the app show up the next
+time the card connects. To choose your own instead, list them in the card
+(positions as the Wyze app sends them, `horizontal` and `vertical`):
+
+```yaml
+waypoints:
+  - name: Door
+    horizontal: 1000
+    vertical: 600
+  - name: Bench
+    horizontal: 1500
+    vertical: 400
+```
+
+After installing or
+updating the integration, restart Home Assistant and reload the browser page so
+the card loads.
+
+The stream is encrypted, and browsers only decrypt it on secure pages, so open
+Home Assistant over `https://` (for example through Home Assistant Cloud or your
+own certificate). Over plain `http://` the card shows a message instead of video.
+
 ## Contributing
 
 The default development environment uses Python 3.14.2 or newer (below 3.15)
