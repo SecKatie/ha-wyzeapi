@@ -68,7 +68,8 @@ See [what changed in 0.1.44](RELEASE_NOTES.md) before updating.
 
 These cameras stream through Agora instead of WebRTC, so Home Assistant's
 built-in camera view cannot play them. Add the card this integration ships to a
-dashboard instead (Edit dashboard → Add card → Manual):
+dashboard instead: Edit dashboard → Add card → **Wyze Agora Camera**, which
+opens a visual editor, or Manual with this YAML:
 
 ```yaml
 type: custom:wyze-agora-card

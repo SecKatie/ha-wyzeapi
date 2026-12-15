@@ -47,6 +47,9 @@ const ARROW_KEYS = {
   ArrowRight: "right",
 };
 
+// Models that stream via Agora; matches LAKE_API_MODELS in lake.py.
+const AGORA_MODELS = ["HL_PAN4", "ME_WCO3"];
+
 function b64ToBytes(b64) {
   return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 }
@@ -56,10 +59,42 @@ class WyzeAgoraCard extends HTMLElement {
     if (!config || !config.entity) {
       throw new Error("wyze-agora-card: 'entity' is required");
     }
+    const previous = this._config;
     this._config = config;
     if (!this._built) {
       this._build();
     }
+    // The editor's preview reuses the card: reconnect when the camera or
+    // the requested resolution changes.
+    if (
+      previous &&
+      this._started &&
+      (previous.entity !== config.entity || previous.resolution !== config.resolution)
+    ) {
+      this._collapse();
+      this._cloudWaypoints = null;
+      this._cloudWaypointsLoaded = false;
+      this._stop().then(() => {
+        this._started = false;
+        if (this._hass && this.isConnected) this._start();
+      });
+    }
+  }
+
+  static getConfigElement() {
+    return document.createElement("wyze-agora-card-editor");
+  }
+
+  // A new card starts on the first camera that streams via Agora.
+  static getStubConfig(hass) {
+    const states = (hass && hass.states) || {};
+    const entity =
+      Object.keys(states).find(
+        (id) =>
+          id.startsWith("camera.") &&
+          AGORA_MODELS.includes((states[id].attributes || {}).model_name),
+      ) || "";
+    return { entity };
   }
 
   set hass(hass) {
@@ -536,9 +571,99 @@ class WyzeAgoraCard extends HTMLElement {
 
 customElements.define("wyze-agora-card", WyzeAgoraCard);
 
+const EDITOR_SCHEMA = [
+  {
+    name: "entity",
+    required: true,
+    selector: { entity: { filter: [{ domain: "camera", integration: "wyzeapi" }] } },
+  },
+  {
+    name: "resolution",
+    selector: {
+      select: {
+        mode: "dropdown",
+        options: [
+          { value: "360p", label: "360p" },
+          { value: "SD", label: "SD" },
+          { value: "HD", label: "HD" },
+          { value: "2k", label: "2K" },
+        ],
+      },
+    },
+  },
+  { name: "controls", selector: { boolean: {} } },
+  { name: "waypoints", selector: { object: {} } },
+];
+
+const EDITOR_LABELS = {
+  entity: "Camera",
+  resolution: "Resolution",
+  controls: "Pan controls in the enlarged view",
+  waypoints: "Waypoints",
+};
+
+const EDITOR_HELPERS = {
+  resolution: "Leave empty to let the camera choose.",
+  waypoints:
+    "Optional. Leave empty to use the waypoints saved in the Wyze app, or " +
+    "list your own: - name: Door, horizontal: 1000, vertical: 600",
+};
+
+// Visual editor, built from Home Assistant's own form element.
+class WyzeAgoraCardEditor extends HTMLElement {
+  setConfig(config) {
+    this._config = config;
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._render();
+  }
+
+  _render() {
+    if (!this._hass || !this._config) return;
+    if (!this._form) {
+      this._form = document.createElement("ha-form");
+      this._form.computeLabel = (field) => EDITOR_LABELS[field.name] || field.name;
+      this._form.computeHelper = (field) => EDITOR_HELPERS[field.name] || "";
+      this._form.addEventListener("value-changed", (ev) => {
+        ev.stopPropagation();
+        this._changed(ev.detail.value);
+      });
+      this.appendChild(this._form);
+    }
+    this._form.hass = this._hass;
+    this._form.schema = EDITOR_SCHEMA;
+    // Pan controls are on unless the config turns them off.
+    this._form.data = { ...this._config, controls: this._config.controls !== false };
+  }
+
+  // Keep the YAML minimal: drop empty fields and defaults.
+  _changed(value) {
+    const config = { ...this._config, ...value };
+    if (!config.resolution) delete config.resolution;
+    if (config.controls !== false) delete config.controls;
+    if (
+      config.waypoints == null ||
+      (Array.isArray(config.waypoints) && config.waypoints.length === 0) ||
+      (typeof config.waypoints === "object" && Object.keys(config.waypoints).length === 0)
+    ) {
+      delete config.waypoints;
+    }
+    this._config = config;
+    this.dispatchEvent(
+      new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }),
+    );
+  }
+}
+
+customElements.define("wyze-agora-card-editor", WyzeAgoraCardEditor);
+
 window.customCards = window.customCards || [];
 window.customCards.push({
   type: "wyze-agora-card",
   name: "Wyze Agora Camera",
   description: "Live view for Wyze cameras that stream via Agora (Cam Pan v4, Solar Cam Pan).",
+  preview: false,
 });
