@@ -21,7 +21,6 @@ from homeassistant.components.camera.webrtc import (
     WebRTCCandidate,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_track_time_interval
@@ -315,10 +314,12 @@ class WyzeCamera(CameraEntity):
             or monotonic() - self._cached_config_at >= _WEBRTC_CONFIG_MAX_AGE
         ):
             # The first view after the camera sat idle lands here. Never hand the
-            # browser expired TURN credentials; fetch now and let it retry.
+            # browser expired TURN credentials, and don't fail the view either:
+            # the frontend does not retry. Fetch new credentials for the next view
+            # and start this one with Home Assistant's own ICE servers.
             self._async_schedule_webrtc_config_refresh()
-            raise HomeAssistantError(
-                "Wyze streaming credentials are refreshing; retry shortly"
+            return WebRTCClientConfiguration(
+                configuration=RTCConfiguration(ice_servers=[]), data_channel="data"
             )
 
         config = self._cached_config
