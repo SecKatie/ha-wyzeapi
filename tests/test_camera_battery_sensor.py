@@ -36,6 +36,7 @@ async def _setup_with_cameras(cameras: list[SimpleNamespace]) -> list:
         switch_usage_service=_service(get_switches=AsyncMock(return_value=[])),
         irrigation_service=_service(get_irrigations=AsyncMock(return_value=[])),
         air_purifier_service=_service(get_air_purifiers=AsyncMock(return_value=[])),
+        sensor_service=_service(get_sensors=AsyncMock(return_value=[])),
     )
     config_entry = SimpleNamespace(entry_id="entry-id")
     hass = SimpleNamespace(
