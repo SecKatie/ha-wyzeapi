@@ -790,6 +790,7 @@ class WyzeAirPurifierHourlyMaxAQISensor(WyzeAirPurifierAirQualitySensor):
             value += offset
         return value.isoformat()
 
+
 class WyzeTempHumidityUpdater:
     """Share one wyzeapy registration between a device's entities."""
 
@@ -817,6 +818,7 @@ class WyzeTempHumidityUpdater:
         """Pass an update on to every listener."""
         for listener in list(self._listeners):
             listener(sensor)
+
 
 class WyzeTempHumidityBaseSensor(SensorEntity):
     """Base class for Wyze Temperature/Humidity sensors."""

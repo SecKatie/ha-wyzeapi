@@ -53,6 +53,7 @@ async def async_setup_entry(
 
     async_add_entities(sensors, True)
 
+
 class WyzeSensor(BinarySensorEntity):
     """
     A representation of the WyzeSensor for use in Home Assistant
