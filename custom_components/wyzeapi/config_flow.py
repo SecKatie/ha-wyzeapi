@@ -11,7 +11,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigFlowResult
 from homeassistant.const import CONF_USERNAME, CONF_PASSWORD, CONF_ACCESS_TOKEN
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
-from wyzeapy import Wyzeapy, exceptions
+from wyzeapy import Wyzeapy, exceptions, Token
 
 from .const import (
     DOMAIN,
@@ -40,9 +40,9 @@ STEP_2FA_DATA_SCHEMA = probatio.Schema({CONF_ACCESS_TOKEN: str})
 class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Wyze Home Assistant Integration."""
 
-    VERSION = 1
+    VERSION = 2
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize."""
         self.client: Wyzeapy | None = None
         self.user_params = {}
@@ -63,13 +63,14 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if entry.data.get(CONF_USERNAME) != self.user_params[CONF_USERNAME]:
                 return self.async_abort(reason="wrong_account")
             data = dict(entry.data)
-            for key in (ACCESS_TOKEN, REFRESH_TOKEN, REFRESH_TIME):
+            for key in (ACCESS_TOKEN, REFRESH_TOKEN, REFRESH_TIME, CONF_PASSWORD):
                 data.pop(key, None)
             return self.async_update_reload_and_abort(
                 entry, data=data | self.user_params
             )
         if self._async_current_entries(include_ignore=True):
             return self.async_abort(reason="already_configured")
+        self.user_params.pop(CONF_PASSWORD, None)
         return self.async_create_entry(title="", data=self.user_params)
 
     async def async_step_user(
@@ -88,11 +89,11 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         # noinspection PyBroadException
         try:
-            await self.client.login(
+            token: Token = await self.client.login(
                 user_input[CONF_USERNAME],
-                user_input[CONF_PASSWORD],
                 user_input[KEY_ID],
                 user_input[API_KEY],
+                user_input[CONF_PASSWORD],
             )
         except CannotConnect:
             errors["base"] = "cannot_connect"
@@ -103,6 +104,9 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         except exceptions.TwoFactorAuthenticationEnabled:
             return await self.async_step_2fa()
         else:
+            self.user_params[ACCESS_TOKEN] = token.access_token
+            self.user_params[REFRESH_TOKEN] = token.refresh_token
+            self.user_params[REFRESH_TIME] = token.refresh_time
             return self._async_finish_auth()
 
         return self.async_show_form(

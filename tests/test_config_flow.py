@@ -18,7 +18,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType, UnknownFlow
 from wyzeapy import exceptions
 
-from custom_components.wyzeapi import config_flow
+from custom_components.wyzeapi import async_migrate_entry, config_flow
 from custom_components.wyzeapi.const import (
     ACCESS_TOKEN,
     API_KEY,
@@ -38,6 +38,15 @@ def credentials(username="account@example.com", password="password"):
     }
 
 
+def stored_credentials(username="account@example.com"):
+    return {
+        CONF_USERNAME: username,
+        KEY_ID: f"key-id:{username}",
+        API_KEY: f"api-key:{username}",
+        **tokens(username),
+    }
+
+
 def tokens(username):
     return {
         ACCESS_TOKEN: f"access:{username}",
@@ -49,12 +58,12 @@ def tokens(username):
 class FakeWyzeAuth:
     """Retain account-specific challenges across injected authentication errors."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.credentials = None
         self.challenge = None
         self.codes = []
 
-    async def login(self, username, password, key_id, api_key):
+    async def login(self, username, key_id, api_key, password):
         self.credentials = (username, password, key_id, api_key)
         await asyncio.sleep(0)
         if password == "invalid":
@@ -66,6 +75,7 @@ class FakeWyzeAuth:
         if password == "mfa":
             self.challenge = object()
             raise exceptions.TwoFactorAuthenticationEnabled
+        return SimpleNamespace(**tokens(username))
 
     async def login_with_2fa(self, code):
         assert self.challenge is not None
@@ -108,20 +118,20 @@ async def env(tmp_path, monkeypatch):
     await hass.async_stop()
 
 
-def add_entry(env, username, *, domain=DOMAIN, **data):
+def add_entry(env, username, *, domain=DOMAIN, version=2, minor_version=1, **data):
     """Register real entries without running integration setup, as in smoke tests."""
-    kwargs = dict(
-        domain=domain,
-        title=username,
-        version=1,
-        minor_version=1,
-        data={**credentials(username), **data},
-        options={"unrelated_option": True},
-        source=config_entries.SOURCE_USER,
-        unique_id=None,
-        discovery_keys=MappingProxyType({}),
-        subentries_data=[],
-    )
+    kwargs = {
+        "domain": domain,
+        "title": username,
+        "version": version,
+        "minor_version": minor_version,
+        "data": {**credentials(username), **data},
+        "options": {"unrelated_option": True},
+        "source": config_entries.SOURCE_USER,
+        "unique_id": None,
+        "discovery_keys": MappingProxyType({}),
+        "subentries_data": [],
+    }
     entry = config_entries.ConfigEntry(
         **{
             key: value
@@ -131,6 +141,22 @@ def add_entry(env, username, *, domain=DOMAIN, **data):
     )
     env.hass.config_entries._entries[entry.entry_id] = entry
     return entry
+
+
+@pytest.mark.asyncio
+async def test_migrate_entry_removes_password_and_preserves_other_data(
+    env: SimpleNamespace,
+) -> None:
+    entry = add_entry(env, "a@example.com", version=1, unrelated="preserve")
+    assert entry.version == 1
+    original_data = dict(entry.data)
+
+    await async_migrate_entry(env.hass, entry)
+
+    assert entry.version == 2
+    assert dict(entry.data) == {
+        key: value for key, value in original_data.items() if key != CONF_PASSWORD
+    }
 
 
 async def start(env, source=config_entries.SOURCE_USER, **context):
@@ -153,11 +179,11 @@ async def authenticate(env, result, data, *, mfa=False):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["user", "import"])
 @pytest.mark.parametrize("mfa", [False, True])
-async def test_new_entry(env, source, mfa):
+async def test_new_entry(env, source, mfa) -> None:
     data = credentials(password="mfa" if mfa else "password")
     result = await authenticate(env, await start(env, source), data, mfa=mfa)
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    expected = {**data, **(tokens(data[CONF_USERNAME]) if mfa else {})}
+    expected = {**stored_credentials(data[CONF_USERNAME])}
     assert dict(result["result"].data) == expected
     assert env.hass.config_entries.async_entries(DOMAIN) == [result["result"]]
     env.setup.assert_awaited_once_with(result["result"].entry_id)
@@ -166,7 +192,9 @@ async def test_new_entry(env, source, mfa):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mfa", [False, True])
-async def test_parallel_flows_keep_credentials_and_challenges_independent(env, mfa):
+async def test_parallel_flows_keep_credentials_and_challenges_independent(
+    env, mfa
+) -> None:
     first, second = await asyncio.gather(start(env), start(env))
     flow_a = env.hass.config_entries.flow._progress[first["flow_id"]]
     flow_b = env.hass.config_entries.flow._progress[second["flow_id"]]
@@ -179,8 +207,18 @@ async def test_parallel_flows_keep_credentials_and_challenges_independent(env, m
     assert flow_a.client is not flow_b.client
     assert flow_a.client.credentials == tuple(data_a.values())
     assert flow_b.client.credentials == tuple(data_b.values())
-    assert flow_a.user_params == data_a
-    assert flow_b.user_params == data_b
+    expected_a = data_a
+    expected_b = data_b
+    if first["type"] is FlowResultType.CREATE_ENTRY:
+        expected_a = {**stored_credentials("a@example.com")}
+    elif not mfa:
+        expected_a = {**data_a, **tokens("a@example.com")}
+    if second["type"] is FlowResultType.CREATE_ENTRY:
+        expected_b = {**stored_credentials("b@example.com")}
+    elif not mfa:
+        expected_b = {**data_b, **tokens("b@example.com")}
+    assert flow_a.user_params == expected_a
+    assert flow_b.user_params == expected_b
     if mfa:
         challenge = flow_a.client.challenge
         first = await env.hass.config_entries.flow.async_configure(
@@ -195,20 +233,29 @@ async def test_parallel_flows_keep_credentials_and_challenges_independent(env, m
             first["flow_id"], {CONF_ACCESS_TOKEN: "valid:a@example.com"}
         )
         assert second["type"] is FlowResultType.CREATE_ENTRY
-        assert dict(second["result"].data) == {**data_b, **tokens("b@example.com")}
+        assert dict(second["result"].data) == {**stored_credentials("b@example.com")}
         assert first["reason"] == "already_configured"
     else:
         assert {first["type"], second["type"]} == {
             FlowResultType.CREATE_ENTRY,
             FlowResultType.ABORT,
         }
+        created = next(
+            result
+            for result in (first, second)
+            if result["type"] is FlowResultType.CREATE_ENTRY
+        )
+        username = created["result"].data[CONF_USERNAME]
+        assert dict(created["result"].data) == {**stored_credentials(username)}
     assert len(env.hass.config_entries.async_entries(DOMAIN)) == 1
     env.reload.assert_not_called()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("username", ["a@example.com", "c@example.com"])
-async def test_removed_mfa_flow_restarts_with_fresh_authentication(env, username):
+async def test_removed_mfa_flow_restarts_with_fresh_authentication(
+    env, username
+) -> None:
     """HA cancellation leaves a new attempt independent of all previous flows."""
     data_a, data_b = (
         credentials("a@example.com", "mfa"),
@@ -234,6 +281,7 @@ async def test_removed_mfa_flow_restarts_with_fresh_authentication(env, username
     assert flow.client is None
     assert flow.user_params == {}
     data = credentials(username, "mfa")
+    stored_data = {**stored_credentials(username)}
     restarted = await authenticate(env, restarted, data)
     assert restarted["step_id"] == "2fa"
     assert flow.client not in (abandoned_client, other_client)
@@ -246,7 +294,7 @@ async def test_removed_mfa_flow_restarts_with_fresh_authentication(env, username
         restarted["flow_id"], {CONF_ACCESS_TOKEN: f"valid:{username}"}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["result"].data == {**data, **tokens(username)}
+    assert result["result"].data == stored_data
     assert abandoned_client.credentials == tuple(data_a.values())
     assert abandoned_client.codes == []
     assert other_client.credentials == tuple(data_b.values())
@@ -258,7 +306,9 @@ async def test_removed_mfa_flow_restarts_with_fresh_authentication(env, username
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mfa", [False, True])
-async def test_reauth_targets_b_when_a_is_first_and_preserves_other_data(env, mfa):
+async def test_reauth_targets_b_when_a_is_first_and_preserves_other_data(
+    env, mfa
+) -> None:
     first = add_entry(env, "a@example.com", unrelated="keep A", **tokens("old A"))
     target = add_entry(
         env, "b@example.com", unrelated={"nested": "keep B"}, **tokens("old B")
@@ -271,10 +321,8 @@ async def test_reauth_targets_b_when_a_is_first_and_preserves_other_data(env, mf
     assert result["reason"] == "reauth_successful"
     assert dict(first.data) == before_a
     assert dict(target.data) == {
-        **credentials("b@example.com"),
+        **stored_credentials("b@example.com"),
         "unrelated": {"nested": "keep B"},
-        **data,
-        **(tokens("b@example.com") if mfa else {}),
     }
     assert target.options == {"unrelated_option": True}
     env.reload.assert_awaited_once_with(target.entry_id)
@@ -283,7 +331,9 @@ async def test_reauth_targets_b_when_a_is_first_and_preserves_other_data(env, mf
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("target_kind", ["empty", "missing", "other_domain"])
-async def test_missing_reauth_target_never_writes(env, monkeypatch, target_kind):
+async def test_missing_reauth_target_never_writes(
+    env, monkeypatch, target_kind
+) -> None:
     first = add_entry(env, "a@example.com")
     other = add_entry(env, "b@example.com", domain="other")
     entry_id = {"empty": None, "missing": "missing", "other_domain": other.entry_id}
@@ -302,7 +352,7 @@ async def test_missing_reauth_target_never_writes(env, monkeypatch, target_kind)
 @pytest.mark.parametrize("mfa", [False, True])
 async def test_reauth_target_removed_before_completion_never_writes(
     env, monkeypatch, mfa
-):
+) -> None:
     first = add_entry(env, "a@example.com")
     target = add_entry(env, "b@example.com")
     result = await start(env, "reauth", entry_id=target.entry_id)
@@ -330,7 +380,9 @@ async def test_reauth_target_removed_before_completion_never_writes(
 @pytest.mark.parametrize(
     "username", ["a@example.com", "B@example.com", "b@example.com "]
 )
-async def test_reauth_requires_exact_stored_username(env, monkeypatch, mfa, username):
+async def test_reauth_requires_exact_stored_username(
+    env, monkeypatch, mfa, username
+) -> None:
     first = add_entry(env, "a@example.com")
     target = add_entry(env, "b@example.com")
     result = await start(env, "reauth", entry_id=target.entry_id)
@@ -353,7 +405,7 @@ async def test_reauth_requires_exact_stored_username(env, monkeypatch, mfa, user
 @pytest.mark.parametrize("mfa", [False, True])
 async def test_new_flow_does_not_overwrite_existing_account(
     env, monkeypatch, source, username, mfa
-):
+) -> None:
     entry = add_entry(env, "a@example.com", unrelated="keep")
     before = dict(entry.data)
     result = await start(env, source)
@@ -379,7 +431,7 @@ async def test_new_flow_does_not_overwrite_existing_account(
         ("rate_limited", "rate_limited"),
     ],
 )
-async def test_injected_password_errors_allow_retry(env, password, error):
+async def test_injected_password_errors_allow_retry(env, password, error) -> None:
     result = await start(env)
     result = await authenticate(env, result, credentials(password=password))
     assert result["step_id"] == "user"
@@ -387,16 +439,18 @@ async def test_injected_password_errors_allow_retry(env, password, error):
     data = credentials("retry@example.com")
     result = await authenticate(env, result, data)
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["result"].data == data
+    stored_data = {**stored_credentials("retry@example.com")}
+    assert result["result"].data == stored_data
     assert len(env.clients) == 1
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mfa", [False, True])
 @pytest.mark.parametrize("existing", [False, True])
-async def test_import_accepts_initial_yaml_data(env, existing, mfa):
+async def test_import_accepts_initial_yaml_data(env, existing, mfa) -> None:
     entry = add_entry(env, "existing@example.com") if existing else None
     data = credentials(password="mfa" if mfa else "password")
+    stored_data = {**stored_credentials(data[CONF_USERNAME])}
     result = await env.hass.config_entries.flow.async_init(
         DOMAIN, context={"source": "import"}, data=data
     )
@@ -411,7 +465,4 @@ async def test_import_accepts_initial_yaml_data(env, existing, mfa):
         assert entry.data == credentials("existing@example.com")
     else:
         assert result["type"] is FlowResultType.CREATE_ENTRY
-        assert result["result"].data == {
-            **data,
-            **(tokens(data[CONF_USERNAME]) if mfa else {}),
-        }
+        assert result["result"].data == stored_data
