@@ -132,9 +132,7 @@ class WyzeSensor(BinarySensorEntity):
         elif self._sensor.type is DeviceTypes.LEAK_SENSOR:
             return BinarySensorDeviceClass.MOISTURE
         else:
-            raise RuntimeError(
-                f"The device type {self._sensor.type} is not supported by this class"
-            )
+            return None
 
 
 class WyzeCameraMotion(BinarySensorEntity):
