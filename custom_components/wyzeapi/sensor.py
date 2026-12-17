@@ -129,8 +129,9 @@ async def async_setup_entry(
         if s.type is DeviceTypes.TEMPERATURE_HUMIDITY
     ]
     for th_sensor in temp_humidity_sensors:
-        sensors.append(WyzeTemperatureSensor(sensor_service, th_sensor))
-        sensors.append(WyzeHumiditySensor(sensor_service, th_sensor))
+        updater = WyzeTempHumidityUpdater(sensor_service, th_sensor)
+        sensors.append(WyzeTemperatureSensor(updater, th_sensor))
+        sensors.append(WyzeHumiditySensor(updater, th_sensor))
 
     async_add_entities(sensors, True)
 
@@ -789,6 +790,33 @@ class WyzeAirPurifierHourlyMaxAQISensor(WyzeAirPurifierAirQualitySensor):
             value += offset
         return value.isoformat()
 
+class WyzeTempHumidityUpdater:
+    """Share one wyzeapy registration between a device's entities."""
+
+    def __init__(self, sensor_service: SensorService, sensor: Sensor) -> None:
+        """Initialize the updater."""
+        self._sensor_service = sensor_service
+        self._sensor = sensor
+        self._listeners: list[Callable[[Sensor], None]] = []
+
+    async def add_listener(self, listener: Callable[[Sensor], None]) -> None:
+        """Add a listener, registering for updates on the first one."""
+        self._listeners.append(listener)
+        if len(self._listeners) == 1:
+            await self._sensor_service.register_for_updates(
+                self._sensor, self._process_update
+            )
+
+    async def remove_listener(self, listener: Callable[[Sensor], None]) -> None:
+        """Remove a listener, deregistering after the last one."""
+        self._listeners.remove(listener)
+        if not self._listeners:
+            await self._sensor_service.deregister_for_updates(self._sensor)
+
+    def _process_update(self, sensor: Sensor) -> None:
+        """Pass an update on to every listener."""
+        for listener in list(self._listeners):
+            listener(sensor)
 
 class WyzeTempHumidityBaseSensor(SensorEntity):
     """Base class for Wyze Temperature/Humidity sensors."""
@@ -797,9 +825,9 @@ class WyzeTempHumidityBaseSensor(SensorEntity):
     _attr_should_poll = False
     _attr_state_class = SensorStateClass.MEASUREMENT
 
-    def __init__(self, sensor_service: SensorService, sensor: Sensor) -> None:
+    def __init__(self, updater: WyzeTempHumidityUpdater, sensor: Sensor) -> None:
         """Initialize the base sensor."""
-        self._sensor_service = sensor_service
+        self._updater = updater
         self._sensor = sensor
 
     @property
@@ -827,13 +855,11 @@ class WyzeTempHumidityBaseSensor(SensorEntity):
 
     async def async_added_to_hass(self) -> None:
         """Register for updates when added to hass."""
-        await self._sensor_service.register_for_updates(
-            self._sensor, self.process_update
-        )
+        await self._updater.add_listener(self.process_update)
 
     async def async_will_remove_from_hass(self) -> None:
         """Deregister updates on removal."""
-        await self._sensor_service.deregister_for_updates(self._sensor)
+        await self._updater.remove_listener(self.process_update)
 
 
 class WyzeTemperatureSensor(WyzeTempHumidityBaseSensor):
