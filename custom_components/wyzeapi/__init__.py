@@ -102,6 +102,15 @@ async def async_setup(
     return True
 
 
+async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> None:
+    """Migrate config entry to remove stored password."""
+    if config_entry.version == 1:
+        _LOGGER.debug("Migrating config entry from version 1 to version 2")
+        data = dict(config_entry.data)
+        data.pop(CONF_PASSWORD, None)
+        hass.config_entries.async_update_entry(config_entry, data=data, version=2)
+
+
 # noinspection DuplicatedCode
 async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:
     """Set up Wyze Home Assistant Integration from a config entry."""
@@ -113,12 +122,13 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
 
     client = await Wyzeapy.create()
     token = None
-    if config_entry.data.get(ACCESS_TOKEN):
-        token = Token(
-            config_entry.data.get(ACCESS_TOKEN),
-            config_entry.data.get(REFRESH_TOKEN),
-            float(config_entry.data[REFRESH_TIME]),
-        )
+    if not config_entry.data.get(ACCESS_TOKEN):
+        raise ConfigEntryAuthFailed("No valid access token found, please re-login.")
+    token = Token(
+        config_entry.data.get(ACCESS_TOKEN),
+        config_entry.data.get(REFRESH_TOKEN),
+        float(config_entry.data[REFRESH_TIME]),
+    )
     a_tkn_manager = TokenManager(hass, config_entry)
     client.register_for_token_callback(a_tkn_manager.token_callback)
     # Wyze errors here can still become a setup retry or reauth. Once the
@@ -126,10 +136,9 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     try:
         await client.login(
             config_entry.data.get(CONF_USERNAME),
-            config_entry.data.get(CONF_PASSWORD),
             key_id,
             api_key,
-            token,
+            token=token,
         )
         register_reauth_on_auth_failure(hass, config_entry, client)
 
