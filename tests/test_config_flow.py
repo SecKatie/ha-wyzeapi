@@ -321,8 +321,10 @@ async def test_reauth_targets_b_when_a_is_first_and_preserves_other_data(
     assert result["reason"] == "reauth_successful"
     assert dict(first.data) == before_a
     assert dict(target.data) == {
-        **stored_credentials("b@example.com"),
+        **credentials("b@example.com"),
         "unrelated": {"nested": "keep B"},
+        **data,
+        **(tokens("b@example.com")),
     }
     assert target.options == {"unrelated_option": True}
     env.reload.assert_awaited_once_with(target.entry_id)
