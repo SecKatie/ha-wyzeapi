@@ -65,6 +65,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data = dict(entry.data)
             for key in (ACCESS_TOKEN, REFRESH_TOKEN, REFRESH_TIME, CONF_PASSWORD):
                 data.pop(key, None)
+            self.user_params.pop(CONF_PASSWORD, None)
             return self.async_update_reload_and_abort(
                 entry, data=data | self.user_params
             )
