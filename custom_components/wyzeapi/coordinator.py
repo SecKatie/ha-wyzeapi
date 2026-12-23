@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from typing import Dict
 
 from bleak import BleakClient
-from bleak.exc import BleakCharacteristicNotFoundError
+from bleak.exc import BleakCharacteristicNotFoundError, BleakError
 from bleak_retry_connector import establish_connection
 
 from homeassistant.components import bluetooth
@@ -14,10 +14,19 @@ from homeassistant.exceptions import HomeAssistantError, PlatformNotReady
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from wyzeapy.services.lock_service import LockService, Lock
 
-from .const import YDBLE_LOCK_STATE_UUID, YDBLE_UART_RX_UUID, YDBLE_UART_TX_UUID
+from .const import (
+    BOLT_COMMAND_DISCONNECT_SECONDS,
+    BOLT_COMMAND_TIMEOUT_SECONDS,
+    YDBLE_CON_TYPE_PLAINTEXT,
+    YDBLE_CON_TYPE_UUID,
+    YDBLE_LOCK_STATE_UUID,
+    YDBLE_UART_RX_UUID,
+    YDBLE_UART_TX_UUID,
+)
 from .token_manager import token_exception_handler
 from .ydble_utils import (
     decrypt_ecb,
+    encrypt_ecb,
     pack_l1,
     pack_l2_dict,
     pack_l2_lock_unlock,
@@ -26,6 +35,8 @@ from .ydble_utils import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+NOTIFY_UUIDS = (YDBLE_UART_RX_UUID, YDBLE_LOCK_STATE_UUID)
 
 
 class WyzeLockBoltCoordinator(DataUpdateCoordinator):
@@ -49,6 +60,7 @@ class WyzeLockBoltCoordinator(DataUpdateCoordinator):
         self._mac = None
         self._bleak_client = None
         self._current_command = None
+        self._disconnect_task: asyncio.Task | None = None
         # Initialize data to prevent errors during setup
         self.data = {"state": None, "timestamp": None}
 
@@ -94,17 +106,56 @@ class WyzeLockBoltCoordinator(DataUpdateCoordinator):
                 f"Could not find BLE device {self._lock.nickname} with address {self._mac}. Device may not be in range."
             )
 
-        # disconnect in 10 seconds in case of error
-        asyncio.create_task(self._disconnect(delay=10))
+        # Safety net; a successful command disconnects sooner from _handle_state.
+        self._schedule_disconnect(BOLT_COMMAND_TIMEOUT_SECONDS)
 
         context = {"command": command, "stage": 0}
 
         async def _handle_uart_rx_context(sender, data):
             await self._handle_uart_rx(sender, data, client, context)
 
+        # A reused connection may still hold the last command's subscriptions.
+        await self._clear_notifications(client)
+        # Same order as the Wyze app.
         await client.start_notify(YDBLE_UART_RX_UUID, _handle_uart_rx_context)
+        await self._send_connection_type(client)
         await client.start_notify(YDBLE_LOCK_STATE_UUID, self._handle_state)
         await self._request_challenge(client)
+
+    async def _send_connection_type(self, client: BleakClient) -> None:
+        """Declare the connection type so the lock keeps the link open past ~6s."""
+        # Log rather than raise: the command may still finish inside the window.
+        try:
+            value = encrypt_ecb(self._uuid[-16:].lower(), YDBLE_CON_TYPE_PLAINTEXT)
+            await client.write_gatt_char(YDBLE_CON_TYPE_UUID, value, response=False)
+        except (BleakError, OSError, ValueError) as err:
+            _LOGGER.warning(
+                "Could not declare BLE connection type for %s (%s); the lock may drop "
+                "the connection ~6s after connecting",
+                self._lock.nickname,
+                err,
+            )
+
+    def _schedule_disconnect(self, delay: int) -> None:
+        # A stale timer would fire mid-command and clear _current_command.
+        if self._disconnect_task and not self._disconnect_task.done():
+            self._disconnect_task.cancel()
+        self._disconnect_task = asyncio.create_task(self._disconnect(delay=delay))
+
+    async def _clear_notifications(self, client: BleakClient) -> None:
+        """Drop leftover subscriptions, which bleak_esphome refuses to re-enable."""
+        # Clear rather than skip: the old RX callback holds the previous command's context.
+        for uuid in NOTIFY_UUIDS:
+            try:
+                await client.stop_notify(uuid)
+            except (BleakError, OSError) as err:
+                # The start_notify calls that follow surface any real problem.
+                _LOGGER.debug(
+                    "Could not clear notifications on %s for %s: %s",
+                    uuid,
+                    self._lock.nickname,
+                    err,
+                )
 
     async def _request_challenge(self, client: BleakClient):
         l2_content = pack_l2_dict(0x91, 0, {10: b"\x27"})
@@ -130,6 +181,8 @@ class WyzeLockBoltCoordinator(DataUpdateCoordinator):
         self.data = self._parse_state(data)
         self._current_command = None
         self.async_update_listeners()
+        # The declared link never closes on its own; the delay lets the final ack go out.
+        self._schedule_disconnect(BOLT_COMMAND_DISCONNECT_SECONDS)
 
     def _parse_state(self, state_data):
         data = decrypt_ecb(self._uuid[-16:].lower(), state_data)
@@ -202,7 +255,20 @@ class WyzeLockBoltCoordinator(DataUpdateCoordinator):
 
     async def _disconnect(self, delay=0):
         await asyncio.sleep(delay)
+        timed_out = self._current_command is not None
         if self._bleak_client and self._bleak_client.is_connected:
             await self._bleak_client.disconnect()
         self._current_command = None
-        self.async_update_listeners()
+        if timed_out:
+            await self._resolve_state_after_timeout()
+        else:
+            self.async_update_listeners()
+
+    async def _resolve_state_after_timeout(self) -> None:
+        """Re-read the lock, since a lost confirmation does not mean the bolt didn't move."""
+        _LOGGER.warning(
+            "Command on %s completed without a state notification; re-reading the lock "
+            "rather than reporting its previous state",
+            self._lock.nickname,
+        )
+        await self.async_refresh()
