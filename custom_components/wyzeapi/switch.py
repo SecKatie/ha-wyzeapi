@@ -34,6 +34,7 @@ from homeassistant.helpers.dispatcher import (
     async_dispatcher_connect,
     async_dispatcher_send,
 )
+from homeassistant.helpers.entity_registry import EntityCategory
 from homeassistant.helpers.issue_registry import IssueSeverity
 
 from .const import (
@@ -705,6 +706,8 @@ class WyzeCameraMotionSwitch(SwitchEntity):
 
 class WzyeLightstripSwitch(SwitchEntity):
     """Music Mode Switch for Wyze Light Strip."""
+
+    _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(self, service: BulbService, device: Device) -> None:
         """Initialize a Wyze Music Mode Switch."""
