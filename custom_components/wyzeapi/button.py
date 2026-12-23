@@ -6,6 +6,7 @@ from typing import Any
 
 from aiohttp.client_exceptions import ClientConnectionError
 from wyzeapy import Wyzeapy
+from wyzeapy.services.camera_service import DEVICEMGMT_API_MODELS, Camera, CameraService
 from wyzeapy.services.irrigation_service import Irrigation, IrrigationService, Zone
 from wyzeapy.services.switch_service import Switch
 
@@ -72,6 +73,15 @@ async def async_setup_entry(
             if plug.product_model in OUTDOOR_PLUGS
         ]
     )
+
+    camera_service = await client.camera_service
+    # CameraService.restart is new in wyzeapy; an older one gets no Restart buttons.
+    if hasattr(camera_service, "restart"):
+        buttons.extend(
+            WyzeCameraRestartButton(camera_service, camera)
+            for camera in await camera_service.get_cameras()
+            if camera.product_model not in DEVICEMGMT_API_MODELS
+        )
 
     async_add_entities(buttons, True)
 
@@ -315,3 +325,37 @@ class WyzePowerSensorResetButton(ButtonEntity):
             f"{RESET_BUTTON_PRESSED}-{self._switch.mac}",
             self._switch,
         )
+
+
+class WyzeCameraRestartButton(ButtonEntity):
+    """Restart a Wyze camera.
+
+    The camera's power switch only sleeps and wakes it; a restart reboots it,
+    which is what clears a camera whose stream has stopped answering.
+    """
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_device_class = ButtonDeviceClass.RESTART
+    _attr_name = "Restart"
+
+    def __init__(self, camera_service: CameraService, camera: Camera) -> None:
+        """Initialize a camera restart button."""
+        self._camera_service = camera_service
+        self._camera = camera
+        self._attr_unique_id = f"{camera.mac} Restart button"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Attach the button to the camera's own device."""
+        return DeviceInfo(identifiers={(DOMAIN, self._camera.mac)})
+
+    async def async_press(self) -> None:
+        """Ask the Wyze cloud to restart the camera."""
+        try:
+            await self._camera_service.restart(self._camera)
+        except ClientConnectionError as err:
+            raise HomeAssistantError(
+                f"Could not reach Wyze to restart {self._camera.nickname}"
+            ) from err
