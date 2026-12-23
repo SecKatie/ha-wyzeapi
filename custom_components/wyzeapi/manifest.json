@@ -11,7 +11,7 @@
   "issue_tracker": "https://github.com/SecKatie/ha-wyzeapi/issues",
   "loggers": ["custom_components.wyzeapi", "wyzeapy.services.update_manager"],
   "requirements": [
-    "wyzeapy>=0.9.3,<0.10.0",
+    "wyzeapy>=0.10.0,<0.11.0",
     "websockets"
   ],
   "version": "0.1.44"
