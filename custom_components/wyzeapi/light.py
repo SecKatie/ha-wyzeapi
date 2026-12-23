@@ -40,9 +40,13 @@ from .const import (
     LIGHT_UPDATED,
 )
 from .token_manager import token_exception_handler
+from .wyze_local import async_set_light
 
 _LOGGER = logging.getLogger(__name__)
 ATTRIBUTION = "Data provided by Wyze"
+# Camera models whose light the cloud API accepts but never moves (#988); these
+# are switched over the LAN first, with the cloud call as the fallback.
+LOCAL_LIGHT_MODELS = ("HL_BC", "HL_CFL2")
 SCAN_INTERVAL = timedelta(seconds=30)
 EFFECT_MODE = "effects mode"
 EFFECT_SUN_MATCH = "sun match"
@@ -418,9 +422,23 @@ class WyzeCamerafloodlight(LightEntity):
         self._light_type = light_type
         self._attr_unique_id = f"{self._device.mac}-{self._light_type}"
 
+    async def _async_set_light_locally(self, on: bool) -> bool:
+        """Try to switch the light over the LAN; False means use the cloud."""
+        if self._device.product_model not in LOCAL_LIGHT_MODELS:
+            return False
+        if not await async_set_light(self.hass, self._device, on):
+            return False
+        # Optimistic, as for the cloud path below.
+        self._device.floodlight = on
+        self._just_updated = True
+        self.async_schedule_update_ha_state()
+        return True
+
     @token_exception_handler
     async def async_turn_on(self, **kwargs) -> None:
         """Turn the floodlight on."""
+        if await self._async_set_light_locally(True):
+            return
         try:
             await self._service.floodlight_on(self._device)
         except (AccessTokenError, ParameterError, UnknownApiError) as err:
@@ -437,6 +455,8 @@ class WyzeCamerafloodlight(LightEntity):
     @token_exception_handler
     async def async_turn_off(self, **kwargs):
         """Turn the floodlight off."""
+        if await self._async_set_light_locally(False):
+            return
         try:
             await self._service.floodlight_off(self._device)
         except (AccessTokenError, ParameterError, UnknownApiError) as err:

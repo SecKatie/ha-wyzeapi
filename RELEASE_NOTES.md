@@ -1,3 +1,11 @@
+# Unreleased
+
+This release makes the Bulb Cam and Floodlight v2 lights actually switch.
+
+## What's changed
+
+- The light of the Wyze Bulb Cam (`HL_BC`) and Floodlight v2 (`HL_CFL2`) is now switched locally over your network first. Wyze's cloud accepts the on/off command but never moves these lights. If the local attempt fails, the cloud command is used as before. The first command takes about 30 seconds while the camera's port is discovered; see the README section "Local control for Bulb Cam / Floodlight v2 lights" (#988).
+
 # 0.1.44
 
 This release fixes camera live view after Wyze's streaming credentials expire, keeps your Wyze credentials out of debug logs, makes bulb local control recover on its own, and updates the Wyze library to 0.9.3.

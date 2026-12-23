@@ -64,6 +64,27 @@ See [what changed in 0.1.44](RELEASE_NOTES.md) before updating.
     * Switches: https://www.home-assistant.io/integrations/switch/
     * Camera motion sensors: https://www.home-assistant.io/integrations/binary_sensor/
 
+## Local control for Bulb Cam / Floodlight v2 lights
+
+The Wyze cloud accepts on/off commands for the light of the Bulb Cam (`HL_BC`) and the
+Floodlight v2 (`HL_CFL2`) but the light never changes (see
+[#988](https://github.com/SecKatie/ha-wyzeapi/issues/988)). For these two models the
+integration therefore switches the light over your LAN first, the way the Wyze app does, and
+only falls back to the cloud command if the local attempt fails. No new entities are added.
+
+* Home Assistant must be able to reach the camera's IP address over UDP (any port; the camera
+  picks it). Nothing is sent to Wyze for the local command.
+* The first use finds the camera's UDP port by probing, which typically takes about 30 seconds
+  (up to 2 minutes). The port is cached in `<config>/wyze_local/<mac>.conf` (mode 0600), so
+  later commands are fast. If the camera changes its port, it is found again automatically.
+* On a host with several network interfaces, the camera may answer on the wrong one. Unless the
+  camera is already directly reachable on the default interface, the integration runs
+  `ip route replace <camera-ip>/32 via <default gateway>` (needs the `ip` tool and permission to
+  change routes, which Home Assistant OS has; if it fails, the command is still attempted).
+  Set `WYZE_LOCAL_NO_ROUTE=1` in Home Assistant's environment to skip this.
+* `WYZE_LOCAL_SWEEP_SEC` changes the port-discovery time budget in seconds (default 120).
+* Requires the `cryptography` package, which Home Assistant already ships.
+
 ## Contributing
 
 The default development environment uses Python 3.14.2 or newer (below 3.15)
