@@ -5,7 +5,7 @@ This module handles the Wyze Home Monitoring system
 import logging
 from datetime import timedelta
 from typing import Optional, Callable, List, Any
-from aiohttp.client_exceptions import ClientConnectionError
+from aiohttp import ClientError
 
 from homeassistant.components.alarm_control_panel import (
     AlarmControlPanelState,
@@ -18,7 +18,12 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from wyzeapy import Wyzeapy, HMSService
 from wyzeapy.services.hms_service import HMSMode
-from wyzeapy.exceptions import AccessTokenError, ParameterError, UnknownApiError
+from wyzeapy.exceptions import (
+    AccessTokenError,
+    ParameterError,
+    RefreshTokenError,
+    UnknownApiError,
+)
 from .token_manager import token_exception_handler
 from homeassistant.helpers.entity import DeviceInfo
 
@@ -27,6 +32,21 @@ from .const import DOMAIN, CONF_CLIENT
 _LOGGER = logging.getLogger(__name__)
 ATTRIBUTION = "Data provided by Wyze"
 SCAN_INTERVAL = timedelta(seconds=15)
+# Failed updates in a row before the panel shows as unavailable
+MAX_FAILED_UPDATES = 3
+
+# What wyzeapy raises when a request fails or Wyze's reply can't be used. An
+# empty reply surfaces as a TypeError, and an unknown mode as a ValueError.
+_REQUEST_ERRORS = (
+    AccessTokenError,
+    ClientError,
+    KeyError,
+    ParameterError,
+    TimeoutError,
+    TypeError,
+    UnknownApiError,
+    ValueError,
+)
 
 
 @token_exception_handler
@@ -59,9 +79,11 @@ class WyzeHomeMonitoring(AlarmControlPanelEntity):
     DEVICE_MODEL = "HMS"
     MANUFACTURER = "WyzeLabs"
     NAME = "Wyze Home Monitoring System"
-    AVAILABLE = True
     _attr_has_entity_name = True
     _attr_name = None
+    # Wyze takes no code. Home Assistant assumes one is needed unless told
+    # otherwise, and rejects arm actions that don't include it.
+    _attr_code_arm_required = False
 
     def __init__(self, hms_service: HMSService):
         hms_id = hms_service.hms_id
@@ -71,8 +93,10 @@ class WyzeHomeMonitoring(AlarmControlPanelEntity):
         self._hms_id = hms_id
 
         self._hms_service = hms_service
-        self._state = AlarmControlPanelState.DISARMED
+        # Unknown until Wyze reports it: don't claim to be disarmed.
+        self._state: AlarmControlPanelState | None = None
         self._server_out_of_sync = False
+        self._failed_updates = 0
 
     @property
     def alarm_state(self) -> AlarmControlPanelState | None:
@@ -92,42 +116,31 @@ class WyzeHomeMonitoring(AlarmControlPanelEntity):
         raise NotImplementedError
 
     # Implemented Methods
-    @token_exception_handler
     async def async_alarm_disarm(self, code: Optional[str] = None) -> None:
         """Send disarm command."""
-        try:
-            await self._hms_service.set_mode(HMSMode.DISARMED)
-        except (AccessTokenError, ParameterError, UnknownApiError) as err:
-            raise HomeAssistantError(f"Wyze returned an error: {err.args}") from err
-        except ClientConnectionError as err:
-            raise HomeAssistantError(err) from err
-        else:
-            self._state = AlarmControlPanelState.DISARMED
-            self._server_out_of_sync = True
+        await self._set_mode(HMSMode.DISARMED, AlarmControlPanelState.DISARMED)
 
-    @token_exception_handler
     async def async_alarm_arm_home(self, code: Optional[str] = None) -> None:
-        try:
-            await self._hms_service.set_mode(HMSMode.HOME)
-        except (AccessTokenError, ParameterError, UnknownApiError) as err:
-            raise HomeAssistantError(f"Wyze returned an error: {err.args}") from err
-        except ClientConnectionError as err:
-            raise HomeAssistantError(err) from err
-        else:
-            self._state = AlarmControlPanelState.ARMED_HOME
-            self._server_out_of_sync = True
+        """Send arm home command."""
+        await self._set_mode(HMSMode.HOME, AlarmControlPanelState.ARMING)
+
+    async def async_alarm_arm_away(self, code: Optional[str] = None) -> None:
+        """Send arm away command."""
+        await self._set_mode(HMSMode.AWAY, AlarmControlPanelState.ARMING)
 
     @token_exception_handler
-    async def async_alarm_arm_away(self, code: Optional[str] = None) -> None:
+    async def _set_mode(self, mode: HMSMode, state: AlarmControlPanelState) -> None:
+        """Send a mode to Wyze, and show a state until the next update."""
         try:
-            await self._hms_service.set_mode(HMSMode.AWAY)
-        except (AccessTokenError, ParameterError, UnknownApiError) as err:
-            raise HomeAssistantError(f"Wyze returned an error: {err.args}") from err
-        except ClientConnectionError as err:
-            raise HomeAssistantError(err) from err
-        else:
-            self._state = AlarmControlPanelState.ARMED_AWAY
-            self._server_out_of_sync = True
+            await self._hms_service.set_mode(mode)
+        except RefreshTokenError:
+            raise
+        except _REQUEST_ERRORS as err:
+            raise HomeAssistantError(
+                f"Wyze did not confirm the change to {mode.value}: {err!r}"
+            ) from err
+        self._state = state
+        self._server_out_of_sync = True
 
     @property
     def supported_features(self) -> AlarmControlPanelEntityFeature:
@@ -154,17 +167,39 @@ class WyzeHomeMonitoring(AlarmControlPanelEntity):
     async def async_update(self) -> None:
         """Update the entity with data from the Wyze servers"""
 
-        if not self._server_out_of_sync:
-            state = await self._hms_service.update(self._hms_id)
-            if state is HMSMode.DISARMED:
-                self._state = AlarmControlPanelState.DISARMED
-            elif state is HMSMode.AWAY:
-                self._state = AlarmControlPanelState.ARMED_AWAY
-            elif state is HMSMode.HOME:
-                self._state = AlarmControlPanelState.ARMED_HOME
-            elif state is HMSMode.CHANGING:
-                self._state = AlarmControlPanelState.DISARMED
-            else:
-                _LOGGER.warning(f"Received {state} from server")
+        if self._server_out_of_sync:
+            # Home Assistant updates right after an action, before Wyze has
+            # applied it.
+            self._server_out_of_sync = False
+            return
 
-        self._server_out_of_sync = False
+        try:
+            mode = await self._hms_service.update(self._hms_id)
+        except RefreshTokenError:
+            raise
+        except _REQUEST_ERRORS as err:
+            # Keep the last state through a brief failure.
+            self._failed_updates += 1
+            if self._failed_updates == MAX_FAILED_UPDATES:
+                self._attr_available = False
+                _LOGGER.warning("Can't read the Wyze Home Monitoring state: %r", err)
+            return
+
+        if self._failed_updates >= MAX_FAILED_UPDATES:
+            _LOGGER.info("Wyze Home Monitoring state is available again")
+        self._failed_updates = 0
+        self._attr_available = True
+
+        if mode is HMSMode.DISARMED:
+            self._state = AlarmControlPanelState.DISARMED
+        elif mode is HMSMode.AWAY:
+            self._state = AlarmControlPanelState.ARMED_AWAY
+        elif mode is HMSMode.HOME:
+            self._state = AlarmControlPanelState.ARMED_HOME
+        elif mode is HMSMode.CHANGING and self._state not in (
+            AlarmControlPanelState.ARMED_AWAY,
+            AlarmControlPanelState.ARMED_HOME,
+        ):
+            # From an armed state, Wyze doesn't say which mode comes next, so
+            # that state stays until it does.
+            self._state = AlarmControlPanelState.ARMING
