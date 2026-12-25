@@ -13,16 +13,24 @@ from homeassistant.components.binary_sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_ATTRIBUTION
 from homeassistant.core import HomeAssistant
-from wyzeapy import Wyzeapy, CameraService, SensorService
+from wyzeapy import CameraService
 from wyzeapy.services.camera_service import Camera
 from wyzeapy.services.sensor_service import Sensor
 from wyzeapy.types import DeviceTypes
 from .token_manager import token_exception_handler
 
-from .const import DOMAIN, CONF_CLIENT
+from .const import DOMAIN, HUB_SENSORS
+from .hub_sensors import WyzeHubSensorCoordinator, WyzeHubSensorEntity
 
 _LOGGER = logging.getLogger(__name__)
 ATTRIBUTION = "Data provided by Wyze"
+
+# The device parameter that holds the state, and the device class, per type
+_STATES = {
+    DeviceTypes.CONTACT_SENSOR: ("open_close_state", BinarySensorDeviceClass.DOOR),
+    DeviceTypes.MOTION_SENSOR: ("motion_state", BinarySensorDeviceClass.MOTION),
+    DeviceTypes.LEAK_SENSOR: ("ws_detect_state", BinarySensorDeviceClass.MOISTURE),
+}
 
 
 @token_exception_handler
@@ -41,104 +49,39 @@ async def async_setup_entry(
     """
 
     _LOGGER.debug("""Creating new WyzeApi binary sensor component""")
-    client: Wyzeapy = hass.data[DOMAIN][config_entry.entry_id][CONF_CLIENT]
-
-    sensor_service = await client.sensor_service
-    camera_service = await client.camera_service
-
-    cameras = [
-        WyzeCameraMotion(camera_service, camera)
-        for camera in await camera_service.get_cameras()
-    ]
-    sensors = [
-        WyzeSensor(sensor_service, sensor)
-        for sensor in await sensor_service.get_sensors()
+    coordinator: WyzeHubSensorCoordinator = hass.data[DOMAIN][config_entry.entry_id][
+        HUB_SENSORS
     ]
 
-    async_add_entities(cameras, True)
-    async_add_entities(sensors, True)
+    async_add_entities(
+        [
+            WyzeSensor(coordinator, sensor)
+            for sensor in coordinator.data.values()
+            if sensor.type in _STATES
+        ],
+        False,
+    )
 
 
-class WyzeSensor(BinarySensorEntity):
-    """
-    A representation of the WyzeSensor for use in Home Assistant
-    """
+class WyzeSensor(WyzeHubSensorEntity, BinarySensorEntity):
+    """A contact, motion or leak sensor paired with a Wyze Sense Hub."""
 
-    def __init__(self, sensor_service: SensorService, sensor: Sensor):
-        """Initializes the class"""
-        self._sensor_service = sensor_service
-        self._sensor = sensor
-        self._last_event = int(str(int(time.time())) + "000")
+    _attr_has_entity_name = True
+    _attr_name = None
 
-    async def async_added_to_hass(self) -> None:
-        """Registers for updates when the entity is added to Home Assistant"""
-        await self._sensor_service.register_for_updates(
-            self._sensor, self.process_update
-        )
-
-    async def async_will_remove_from_hass(self) -> None:
-        await self._sensor_service.deregister_for_updates(self._sensor)
-
-    def process_update(self, sensor: Sensor):
-        """
-        This function processes an update for the Wyze Sensor
-
-        :param sensor: The sensor with the updated values
-        """
-        self._sensor = sensor
-        self.schedule_update_ha_state()
+    def __init__(self, coordinator: WyzeHubSensorCoordinator, sensor: Sensor) -> None:
+        """Initialize the binary sensor."""
+        super().__init__(coordinator, sensor)
+        self._state_key, self._attr_device_class = _STATES[sensor.type]
+        # Every type uses this suffix, to match IDs from earlier versions.
+        self._attr_unique_id = f"{sensor.mac}-motion"
 
     @property
-    def device_info(self):
-        return {
-            "identifiers": {(DOMAIN, self._sensor.mac)},
-            "name": self.name,
-            "manufacturer": "WyzeLabs",
-            "model": self._sensor.product_model,
-        }
-
-    @property
-    def available(self) -> bool:
-        return True
-
-    @property
-    def name(self):
-        """Return the display name of this switch."""
-        return self._sensor.nickname
-
-    @property
-    def should_poll(self) -> bool:
-        return False
-
-    @property
-    def is_on(self):
-        """Return true if sensor detects motion"""
-        return self._sensor.detected
-
-    @property
-    def unique_id(self):
-        return "{}-motion".format(self._sensor.mac)
-
-    @property
-    def extra_state_attributes(self):
-        """Return device attributes of the entity."""
-        return {
-            ATTR_ATTRIBUTION: ATTRIBUTION,
-            "device model": self._sensor.product_model,
-            "mac": self.unique_id,
-        }
-
-    @property
-    def device_class(self):
-        # pylint: disable=R1705
-        if self._sensor.type is DeviceTypes.MOTION_SENSOR:
-            return BinarySensorDeviceClass.MOTION
-        elif self._sensor.type is DeviceTypes.CONTACT_SENSOR:
-            return BinarySensorDeviceClass.DOOR
-        else:
-            raise RuntimeError(
-                f"The device type {self._sensor.type} is not supported by this class"
-            )
+    def is_on(self) -> bool | None:
+        """Return the state, or None if Wyze doesn't report one."""
+        value = self._param(self._state_key)
+        # Leak sensors also report values above 1 when wet.
+        return None if value is None else value >= 1
 
 
 class WyzeCameraMotion(BinarySensorEntity):

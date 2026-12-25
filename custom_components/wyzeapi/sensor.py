@@ -12,6 +12,8 @@ from wyzeapy.services.camera_service import Camera
 from wyzeapy.services.irrigation_service import Irrigation, IrrigationService
 from wyzeapy.services.lock_service import Lock
 from wyzeapy.services.switch_service import Switch, SwitchUsageService
+from wyzeapy.services.sensor_service import Sensor
+from wyzeapy.types import DeviceTypes
 
 from homeassistant.components.sensor import (
     RestoreSensor,
@@ -25,6 +27,7 @@ from homeassistant.const import (
     PERCENTAGE,
     EntityCategory,
     UnitOfEnergy,
+    UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
@@ -42,9 +45,11 @@ from .const import (
     CAMERAS_WITH_BATTERIES,
     CONF_CLIENT,
     DOMAIN,
+    HUB_SENSORS,
     LOCK_UPDATED,
     RESET_BUTTON_PRESSED,
 )
+from .hub_sensors import WyzeHubSensorCoordinator, WyzeHubSensorEntity
 from .token_manager import token_exception_handler
 
 _LOGGER = logging.getLogger(__name__)
@@ -117,6 +122,15 @@ async def async_setup_entry(
                 WyzeIrrigationSSID(irrigation_service, device),
             ]
         )
+
+    hub_sensors: WyzeHubSensorCoordinator = hass.data[DOMAIN][config_entry.entry_id][
+        HUB_SENSORS
+    ]
+    for hub_sensor in hub_sensors.data.values():
+        sensors.append(WyzeHubSensorBattery(hub_sensors, hub_sensor))
+        if hub_sensor.type is DeviceTypes.TEMPERATURE_HUMIDITY:
+            sensors.append(WyzeTemperatureSensor(hub_sensors, hub_sensor))
+            sensors.append(WyzeHumiditySensor(hub_sensors, hub_sensor))
 
     async_add_entities(sensors, True)
 
@@ -774,3 +788,64 @@ class WyzeAirPurifierHourlyMaxAQISensor(WyzeAirPurifierAirQualitySensor):
         if offset is not None:
             value += offset
         return value.isoformat()
+
+
+class WyzeTemperatureSensor(WyzeHubSensorEntity, SensorEntity):
+    """The temperature of a Wyze climate sensor."""
+
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    # Wyze reports Fahrenheit whatever unit the app is set to.
+    _attr_native_unit_of_measurement = UnitOfTemperature.FAHRENHEIT
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: WyzeHubSensorCoordinator, sensor: Sensor) -> None:
+        """Initialize the temperature sensor."""
+        super().__init__(coordinator, sensor)
+        self._attr_unique_id = f"{sensor.mac}-temperature"
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the temperature."""
+        return self._param("th_sensor_temperature")
+
+
+class WyzeHumiditySensor(WyzeHubSensorEntity, SensorEntity):
+    """The humidity of a Wyze climate sensor."""
+
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.HUMIDITY
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: WyzeHubSensorCoordinator, sensor: Sensor) -> None:
+        """Initialize the humidity sensor."""
+        super().__init__(coordinator, sensor)
+        self._attr_unique_id = f"{sensor.mac}-humidity"
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the humidity."""
+        return self._param("th_sensor_humidity")
+
+
+class WyzeHubSensorBattery(WyzeHubSensorEntity, SensorEntity):
+    """The battery level of a sensor paired with a Wyze Sense Hub."""
+
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.BATTERY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: WyzeHubSensorCoordinator, sensor: Sensor) -> None:
+        """Initialize the battery sensor."""
+        super().__init__(coordinator, sensor)
+        self._attr_unique_id = f"{sensor.mac}-battery"
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the battery level."""
+        # Despite its name, this is a percentage. It can be above 100.
+        value = self._param("voltage")
+        return None if value is None else min(value, 100)
