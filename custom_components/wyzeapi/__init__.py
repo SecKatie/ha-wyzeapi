@@ -19,6 +19,7 @@ from wyzeapy.wyze_auth_lib import Token
 from .const import (
     DOMAIN,
     CONF_CLIENT,
+    HUB_SENSORS,
     ACCESS_TOKEN,
     REFRESH_TOKEN,
     REFRESH_TIME,
@@ -29,6 +30,7 @@ from .const import (
     API_KEY,
 )
 from .coordinator import WyzeLockBoltCoordinator
+from .hub_sensors import WyzeHubSensorCoordinator
 from .token_manager import TokenManager
 
 PLATFORMS = [
@@ -155,6 +157,15 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         # from wyzeapy's cache instead of each calling Wyze.
         mac_addresses = await client.unique_device_ids
         hms_service = await client.hms_service
+        sensor_service = await client.sensor_service
+        hass.data[DOMAIN][config_entry.entry_id][HUB_SENSORS] = (
+            WyzeHubSensorCoordinator(
+                hass,
+                config_entry,
+                sensor_service,
+                await sensor_service.get_sensors(),
+            )
+        )
     except ClientConnectorError as e:
         raise ConfigEntryNotReady("Unable to reach Wyze due to network issues.") from e
     except RateLimitError as e:

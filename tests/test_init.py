@@ -56,6 +56,7 @@ async def run_setup(hass, entry, client, setup_coordinators=None):
         patch.object(wyzeapi.Wyzeapy, "create", AsyncMock(return_value=client)),
         patch.object(wyzeapi, "TokenManager"),
         patch.object(wyzeapi, "setup_coordinators", setup_coordinators),
+        patch.object(wyzeapi, "WyzeHubSensorCoordinator"),
     ):
         return await wyzeapi.async_setup_entry(hass, entry)
 
@@ -133,14 +134,19 @@ async def test_device_list_is_fetched_before_platforms_set_up() -> None:
         fetched.append("hms")
         return SimpleNamespace(hms_id=None)
 
+    async def sensor_service():
+        fetched.append("sensors")
+        return SimpleNamespace(get_sensors=AsyncMock(return_value=[]))
+
     def forward(entry, platforms):
-        # Both lookups ran inside setup's error handling, before any platform.
-        assert fetched == ["devices", "hms"]
+        # The lookups ran inside setup's error handling, before any platform.
+        assert fetched == ["devices", "hms", "sensors"]
         raise StopSetup
 
     client = make_client()
     client.unique_device_ids = unique_device_ids()
     client.hms_service = hms_service()
+    client.sensor_service = sensor_service()
     hass = SimpleNamespace(
         data={},
         config_entries=SimpleNamespace(

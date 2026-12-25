@@ -2,6 +2,7 @@
 
 DOMAIN = "wyzeapi"
 CONF_CLIENT = "wyzeapi_client"
+HUB_SENSORS = "hub_sensors"
 
 ACCESS_TOKEN = "access_token"
 REFRESH_TOKEN = "refresh_token"

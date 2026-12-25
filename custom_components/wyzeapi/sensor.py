@@ -12,7 +12,6 @@ from wyzeapy.services.camera_service import Camera
 from wyzeapy.services.irrigation_service import Irrigation, IrrigationService
 from wyzeapy.services.lock_service import Lock
 from wyzeapy.services.switch_service import Switch, SwitchUsageService
-from wyzeapy import SensorService
 from wyzeapy.services.sensor_service import Sensor
 from wyzeapy.types import DeviceTypes
 
@@ -46,9 +45,11 @@ from .const import (
     CAMERAS_WITH_BATTERIES,
     CONF_CLIENT,
     DOMAIN,
+    HUB_SENSORS,
     LOCK_UPDATED,
     RESET_BUTTON_PRESSED,
 )
+from .hub_sensors import WyzeHubSensorCoordinator, WyzeHubSensorEntity
 from .token_manager import token_exception_handler
 
 _LOGGER = logging.getLogger(__name__)
@@ -78,7 +79,6 @@ async def async_setup_entry(
     switch_usage_service = await client.switch_usage_service
     irrigation_service = await client.irrigation_service
     air_purifier_service = await client.air_purifier_service
-    sensor_service = await client.sensor_service
 
     locks = await lock_service.get_locks()
     sensors = []
@@ -123,15 +123,14 @@ async def async_setup_entry(
             ]
         )
 
-    temp_humidity_sensors = [
-        s
-        for s in await sensor_service.get_sensors()
-        if s.type is DeviceTypes.TEMPERATURE_HUMIDITY
+    hub_sensors: WyzeHubSensorCoordinator = hass.data[DOMAIN][config_entry.entry_id][
+        HUB_SENSORS
     ]
-    for th_sensor in temp_humidity_sensors:
-        updater = WyzeTempHumidityUpdater(sensor_service, th_sensor)
-        sensors.append(WyzeTemperatureSensor(updater, th_sensor))
-        sensors.append(WyzeHumiditySensor(updater, th_sensor))
+    for hub_sensor in hub_sensors.data.values():
+        sensors.append(WyzeHubSensorBattery(hub_sensors, hub_sensor))
+        if hub_sensor.type is DeviceTypes.TEMPERATURE_HUMIDITY:
+            sensors.append(WyzeTemperatureSensor(hub_sensors, hub_sensor))
+            sensors.append(WyzeHumiditySensor(hub_sensors, hub_sensor))
 
     async_add_entities(sensors, True)
 
@@ -791,111 +790,62 @@ class WyzeAirPurifierHourlyMaxAQISensor(WyzeAirPurifierAirQualitySensor):
         return value.isoformat()
 
 
-class WyzeTempHumidityUpdater:
-    """Share one wyzeapy registration between a device's entities."""
-
-    def __init__(self, sensor_service: SensorService, sensor: Sensor) -> None:
-        """Initialize the updater."""
-        self._sensor_service = sensor_service
-        self._sensor = sensor
-        self._listeners: list[Callable[[Sensor], None]] = []
-
-    async def add_listener(self, listener: Callable[[Sensor], None]) -> None:
-        """Add a listener, registering for updates on the first one."""
-        self._listeners.append(listener)
-        if len(self._listeners) == 1:
-            await self._sensor_service.register_for_updates(
-                self._sensor, self._process_update
-            )
-
-    async def remove_listener(self, listener: Callable[[Sensor], None]) -> None:
-        """Remove a listener, deregistering after the last one."""
-        self._listeners.remove(listener)
-        if not self._listeners:
-            await self._sensor_service.deregister_for_updates(self._sensor)
-
-    def _process_update(self, sensor: Sensor) -> None:
-        """Pass an update on to every listener."""
-        for listener in list(self._listeners):
-            listener(sensor)
-
-
-class WyzeTempHumidityBaseSensor(SensorEntity):
-    """Base class for Wyze Temperature/Humidity sensors."""
+class WyzeTemperatureSensor(WyzeHubSensorEntity, SensorEntity):
+    """The temperature of a Wyze climate sensor."""
 
     _attr_has_entity_name = True
-    _attr_should_poll = False
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    # Wyze reports Fahrenheit whatever unit the app is set to.
+    _attr_native_unit_of_measurement = UnitOfTemperature.FAHRENHEIT
     _attr_state_class = SensorStateClass.MEASUREMENT
 
-    def __init__(self, updater: WyzeTempHumidityUpdater, sensor: Sensor) -> None:
-        """Initialize the base sensor."""
-        self._updater = updater
-        self._sensor = sensor
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        """Return device information about this entity."""
-        return DeviceInfo(
-            identifiers={(DOMAIN, self._sensor.mac)},
-            name=self._sensor.nickname,
-            manufacturer="WyzeLabs",
-            model=self._sensor.product_model,
-        )
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        """Return device attributes of the entity."""
-        return {
-            ATTR_ATTRIBUTION: ATTRIBUTION,
-            "device model": self._sensor.product_model,
-        }
-
-    def process_update(self, sensor: Sensor) -> None:
-        """Handle sensor updates."""
-        self._sensor = sensor
-        self.schedule_update_ha_state()
-
-    async def async_added_to_hass(self) -> None:
-        """Register for updates when added to hass."""
-        await self._updater.add_listener(self.process_update)
-
-    async def async_will_remove_from_hass(self) -> None:
-        """Deregister updates on removal."""
-        await self._updater.remove_listener(self.process_update)
-
-
-class WyzeTemperatureSensor(WyzeTempHumidityBaseSensor):
-    """Representation of a Wyze Temperature sensor."""
-
-    _attr_name = "Temperature"
-    _attr_device_class = SensorDeviceClass.TEMPERATURE
-    _attr_native_unit_of_measurement = UnitOfTemperature.FAHRENHEIT
-
-    @property
-    def unique_id(self) -> str:
-        """Return a unique ID for the sensor."""
-        return f"{self._sensor.mac}-temperature"
+    def __init__(self, coordinator: WyzeHubSensorCoordinator, sensor: Sensor) -> None:
+        """Initialize the temperature sensor."""
+        super().__init__(coordinator, sensor)
+        self._attr_unique_id = f"{sensor.mac}-temperature"
 
     @property
     def native_value(self) -> float | None:
-        """Return the temperature value."""
-        value = self._sensor.device_params.get("th_sensor_temperature")
-        return float(value) if value is not None else None
+        """Return the temperature."""
+        return self._param("th_sensor_temperature")
 
 
-class WyzeHumiditySensor(WyzeTempHumidityBaseSensor):
-    """Representation of a Wyze Humidity sensor."""
+class WyzeHumiditySensor(WyzeHubSensorEntity, SensorEntity):
+    """The humidity of a Wyze climate sensor."""
 
-    _attr_name = "Humidity"
+    _attr_has_entity_name = True
     _attr_device_class = SensorDeviceClass.HUMIDITY
     _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: WyzeHubSensorCoordinator, sensor: Sensor) -> None:
+        """Initialize the humidity sensor."""
+        super().__init__(coordinator, sensor)
+        self._attr_unique_id = f"{sensor.mac}-humidity"
 
     @property
-    def unique_id(self) -> str:
-        """Return a unique ID for the sensor."""
-        return f"{self._sensor.mac}-humidity"
+    def native_value(self) -> float | None:
+        """Return the humidity."""
+        return self._param("th_sensor_humidity")
+
+
+class WyzeHubSensorBattery(WyzeHubSensorEntity, SensorEntity):
+    """The battery level of a sensor paired with a Wyze Sense Hub."""
+
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.BATTERY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: WyzeHubSensorCoordinator, sensor: Sensor) -> None:
+        """Initialize the battery sensor."""
+        super().__init__(coordinator, sensor)
+        self._attr_unique_id = f"{sensor.mac}-battery"
 
     @property
-    def native_value(self) -> int | None:
-        """Return the humidity value."""
-        return self._sensor.device_params.get("th_sensor_humidity")
+    def native_value(self) -> float | None:
+        """Return the battery level."""
+        # Despite its name, this is a percentage. It can be above 100.
+        value = self._param("voltage")
+        return None if value is None else min(value, 100)

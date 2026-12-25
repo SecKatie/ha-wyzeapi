@@ -6,8 +6,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from wyzeapy.types import DeviceTypes
+
 from custom_components.wyzeapi import sensor as sensor_module
-from custom_components.wyzeapi.const import CONF_CLIENT, DOMAIN
+from custom_components.wyzeapi.const import CONF_CLIENT, DOMAIN, HUB_SENSORS
 from custom_components.wyzeapi.sensor import WyzeCameraBatterySensor
 
 
@@ -28,7 +30,9 @@ def _service(**methods: AsyncMock) -> asyncio.Future:
     return future
 
 
-async def _setup_with_cameras(cameras: list[SimpleNamespace]) -> list:
+async def _setup_with_cameras(
+    cameras: list[SimpleNamespace], hub_sensors: dict | None = None
+) -> list:
     """Run the sensor platform setup and return the created entities."""
     client = SimpleNamespace(
         lock_service=_service(get_locks=AsyncMock(return_value=[])),
@@ -36,11 +40,17 @@ async def _setup_with_cameras(cameras: list[SimpleNamespace]) -> list:
         switch_usage_service=_service(get_switches=AsyncMock(return_value=[])),
         irrigation_service=_service(get_irrigations=AsyncMock(return_value=[])),
         air_purifier_service=_service(get_air_purifiers=AsyncMock(return_value=[])),
-        sensor_service=_service(get_sensors=AsyncMock(return_value=[])),
     )
     config_entry = SimpleNamespace(entry_id="entry-id")
     hass = SimpleNamespace(
-        data={DOMAIN: {config_entry.entry_id: {CONF_CLIENT: client}}}
+        data={
+            DOMAIN: {
+                config_entry.entry_id: {
+                    CONF_CLIENT: client,
+                    HUB_SENSORS: SimpleNamespace(data=hub_sensors or {}),
+                }
+            }
+        }
     )
     async_add_entities = Mock()
 
@@ -73,3 +83,28 @@ async def test_setup_entry_skips_wired_cameras() -> None:
     entities = await _setup_with_cameras([_camera("WYZE_CAKP2JFUS")])
 
     assert entities == []
+
+
+@pytest.mark.asyncio
+async def test_setup_entry_adds_hub_sensor_entities() -> None:
+    """Every hub sensor gets a battery; climate sensors get their readings too."""
+
+    def hub_sensor(mac: str, sensor_type: DeviceTypes) -> SimpleNamespace:
+        return SimpleNamespace(
+            mac=mac, type=sensor_type, nickname=mac, product_model="MODEL"
+        )
+
+    entities = await _setup_with_cameras(
+        [],
+        {
+            "A": hub_sensor("A", DeviceTypes.CONTACT_SENSOR),
+            "B": hub_sensor("B", DeviceTypes.TEMPERATURE_HUMIDITY),
+        },
+    )
+
+    assert [entity.unique_id for entity in entities] == [
+        "A-battery",
+        "B-battery",
+        "B-temperature",
+        "B-humidity",
+    ]
