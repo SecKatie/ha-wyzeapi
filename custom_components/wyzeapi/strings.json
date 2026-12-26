@@ -15,6 +15,20 @@
           "password": "Wyze or 3rd party OAuth password"
         }
       },
+      "reauth_confirm": {
+        "title": "Sign in to Wyze again",
+        "description": "Wyze no longer accepts this entry's login. Sign in again with the Wyze account this entry uses ({account}). To use a different Wyze account, add it as a new Wyze integration instead.",
+        "data": {
+          "username": "[%key:common::config_flow::data::username%]",
+          "password": "[%key:common::config_flow::data::password%]",
+          "keyid": "[%key:common::config_flow::data::key_id%]",
+          "apikey": "[%key:common::config_flow::data::api_key%]"
+        },
+        "data_description": {
+          "username": "Wyze or 3rd party OAuth email address",
+          "password": "Wyze or 3rd party OAuth password"
+        }
+      },
       "2fa": {
         "title": "[%key:common::config_flow::data::title%]",
         "data": {
@@ -26,12 +40,14 @@
       "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
       "invalid_auth": "[%key:common::config_flow::error::invalid_auth%]",
       "rate_limited": "Wyze is temporarily blocking logins from this network. Try again in a few hours.",
-      "unknown": "[%key:common::config_flow::error::unknown%]"
+      "unknown": "[%key:common::config_flow::error::unknown%]",
+      "wrong_account": "This is not the Wyze account this entry uses. Sign in with {account}, or add the other account as a new Wyze integration."
     },
     "abort": {
       "already_configured": "[%key:common::config_flow::abort::already_configured_device%]",
       "reauth_entry_missing": "The entry being reauthenticated no longer exists.",
-      "wrong_account": "Sign in with the same username stored in this entry."
+      "wrong_account": "Sign in with the same username stored in this entry.",
+      "reauth_successful": "[%key:common::config_flow::abort::reauth_successful%]"
     }
   },
   "options": {

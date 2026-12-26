@@ -11,11 +11,26 @@
             "cannot_connect": "Failed to connect",
             "invalid_auth": "Invalid authentication",
             "rate_limited": "Wyze is temporarily blocking logins from this network. Try again in a few hours.",
-            "unknown": "Unexpected error"
+            "unknown": "Unexpected error",
+            "wrong_account": "This is not the Wyze account this entry uses. Sign in with {account}, or add the other account as a new Wyze integration."
         },
         "step": {
             "user": {
                 "title": "Enter Wyze Login Credentials",
+                "data": {
+                    "username": "Email",
+                    "password": "Password",
+                    "key_id": "Keyid",
+                    "api_key": "Apikey"
+                },
+                "data_description": {
+                    "username": "Wyze or 3rd party OAuth email address",
+                    "password": "Wyze or 3rd party OAuth password"
+                }
+            },
+            "reauth_confirm": {
+                "title": "Sign in to Wyze again",
+                "description": "Wyze no longer accepts this entry's login. Sign in again with the Wyze account this entry uses ({account}). To use a different Wyze account, add it as a new Wyze integration instead.",
                 "data": {
                     "username": "Email",
                     "password": "Password",
