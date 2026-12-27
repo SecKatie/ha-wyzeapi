@@ -375,28 +375,124 @@ async def test_reauth_target_removed_before_completion_never_writes(
     env.setup.assert_not_called()
 
 
+def suggested_username(result):
+    for key in result["data_schema"].schema:
+        if key == CONF_USERNAME:
+            return (key.description or {}).get("suggested_value")
+    raise AssertionError("no username field")
+
+
+@pytest.mark.asyncio
+async def test_reauth_form_prefills_stored_username_and_names_masked_account(
+    env,
+) -> None:
+    target = add_entry(env, "bob.smith@example.com")
+    result = await start(env, "reauth", entry_id=target.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reauth_confirm"
+    assert suggested_username(result) == "bob.smith@example.com"
+    assert result["description_placeholders"]["account"] == "bo…@e….com"
+    assert not result["errors"]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mfa", [False, True])
 @pytest.mark.parametrize(
-    "username", ["a@example.com", "B@example.com", "b@example.com "]
+    "username", ["B@example.com", " b@example.com ", "b@EXAMPLE.com"]
 )
-async def test_reauth_requires_exact_stored_username(
-    env, monkeypatch, mfa, username
-) -> None:
-    first = add_entry(env, "a@example.com")
-    target = add_entry(env, "b@example.com")
+async def test_reauth_accepts_case_and_whitespace_variants(env, mfa, username) -> None:
+    target = add_entry(env, "b@example.com", **tokens("old B"))
     result = await start(env, "reauth", entry_id=target.entry_id)
-    update = Mock(wraps=env.hass.config_entries.async_update_entry)
-    monkeypatch.setattr(env.hass.config_entries, "async_update_entry", update)
     result = await authenticate(
         env, result, credentials(username, "mfa" if mfa else "new"), mfa=mfa
     )
-    assert result["reason"] == "wrong_account"
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    # The stored spelling is kept; old tokens are replaced by the new login's.
+    assert dict(target.data) == {
+        **stored_credentials("b@example.com"),
+        KEY_ID: f"key-id:{username}",
+        API_KEY: f"api-key:{username}",
+        **tokens(username),
+    }
+    assert CONF_PASSWORD not in target.data
+    env.reload.assert_awaited_once_with(target.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_reauth_wrong_account_shows_error_without_login_then_allows_retry(
+    env, monkeypatch
+) -> None:
+    first = add_entry(env, "a@example.com")
+    target = add_entry(env, "b@example.com", **tokens("old B"))
+    before = dict(target.data)
+    update = Mock(wraps=env.hass.config_entries.async_update_entry)
+    monkeypatch.setattr(env.hass.config_entries, "async_update_entry", update)
+    result = await start(env, "reauth", entry_id=target.entry_id)
+
+    result = await authenticate(env, result, credentials("a@example.com", "new"))
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reauth_confirm"
+    assert result["errors"] == {"base": "wrong_account"}
+    assert result["description_placeholders"]["account"] == "b…@e….com"
+    assert suggested_username(result) == "b@example.com"
+    assert env.clients == []  # no Wyze login was attempted for the wrong account
+    assert dict(target.data) == before
     assert first.data == credentials("a@example.com")
-    assert target.data == credentials("b@example.com")
     update.assert_not_called()
     env.reload.assert_not_called()
-    env.setup.assert_not_called()
+
+    result = await authenticate(env, result, credentials("b@example.com", "new"))
+    assert result["reason"] == "reauth_successful"
+    assert dict(target.data) == stored_credentials("b@example.com")
+    env.reload.assert_awaited_once_with(target.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_reauth_login_errors_stay_on_reauth_form(env) -> None:
+    target = add_entry(env, "b@example.com")
+    result = await start(env, "reauth", entry_id=target.entry_id)
+    result = await authenticate(env, result, credentials("b@example.com", "invalid"))
+    assert result["step_id"] == "reauth_confirm"
+    assert result["errors"] == {"base": "invalid_auth"}
+    assert suggested_username(result) == "b@example.com"
+    env.reload.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_account_mismatch_after_login_never_aborts_or_writes(
+    env, monkeypatch
+) -> None:
+    """Defensive check after a login: re-show the form instead of aborting."""
+    target = add_entry(env, "b@example.com")
+    result = await start(env, "reauth", entry_id=target.entry_id)
+    flow = env.hass.config_entries.flow._progress[result["flow_id"]]
+    flow.user_params = {**credentials("a@example.com"), **tokens("a@example.com")}
+    update = Mock(wraps=env.hass.config_entries.async_update_entry)
+    monkeypatch.setattr(env.hass.config_entries, "async_update_entry", update)
+    result = flow._async_finish_auth()
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reauth_confirm"
+    assert result["errors"] == {"base": "wrong_account"}
+    assert flow.user_params == {}
+    assert flow.client is None
+    update.assert_not_called()
+    env.reload.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("username", "masked"),
+    [
+        ("bob.smith@example.com", "bo…@e….com"),
+        ("b@mail.example.co.uk", "b…@m….uk"),
+        ("  Someone@Host  ", "So…@H…"),
+        ("no-at-sign", "no…"),
+        ("", "…"),
+        (None, "…"),
+    ],
+)
+def test_mask_username(username, masked) -> None:
+    assert config_flow.mask_username(username) == masked
 
 
 @pytest.mark.asyncio
