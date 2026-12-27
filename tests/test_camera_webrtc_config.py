@@ -8,7 +8,6 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.wyzeapi import camera as camera_module
 from custom_components.wyzeapi.camera import WyzeCamera
@@ -51,6 +50,11 @@ def client_username(entity):
     """Read credentials through Home Assistant's client-config callback."""
     config = entity._async_get_webrtc_client_configuration()
     return config.configuration.ice_servers[0].username
+
+
+def client_ice_servers(entity):
+    """Read the ICE servers handed to the browser through the callback."""
+    return entity._async_get_webrtc_client_configuration().configuration.ice_servers
 
 
 async def _start_timer(camera, monkeypatch):
@@ -118,15 +122,14 @@ async def test_fresh_client_config_does_not_fetch(camera, age):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("age", [180, 3600])
-async def test_expired_credentials_are_rejected_and_recovered(camera, age):
-    """Do not supply stale credentials while a replacement is being fetched."""
+async def test_expired_credentials_are_withheld_and_recovered(camera, age):
+    """Start the view without stale credentials while a replacement is fetched."""
     entity = camera.entity
     await entity.config_fetch()
     camera.clock.now = age
 
     for _ in range(3):
-        with pytest.raises(HomeAssistantError, match="refreshing"):
-            client_username(entity)
+        assert client_ice_servers(entity) == []
 
     entity.hass.async_create_task.assert_called_once()
     await entity._config_task
@@ -137,8 +140,7 @@ async def test_expired_credentials_are_rejected_and_recovered(camera, age):
 @pytest.mark.asyncio
 async def test_missing_cache_recovers_on_retry(camera):
     """A failed startup fetch can recover without an integration reload."""
-    with pytest.raises(HomeAssistantError, match="refreshing"):
-        client_username(camera.entity)
+    assert client_ice_servers(camera.entity) == []
     await camera.entity._config_task
     assert client_username(camera.entity) == "0.0"
 
@@ -155,8 +157,7 @@ async def test_failed_refresh_preserves_age_and_recovers(camera, caplog):
 
     with caplog.at_level(logging.WARNING):
         await entity._async_refresh_webrtc_config()
-        with pytest.raises(HomeAssistantError, match="refreshing"):
-            client_username(entity)
+        assert client_ice_servers(entity) == []
         await entity._config_task
 
     assert entity._cached_config is cached
@@ -209,8 +210,7 @@ async def test_periodic_and_client_requests_share_one_refresh(camera):
     entity._async_schedule_webrtc_config_refresh()
     for _ in range(3):
         entity._async_schedule_webrtc_config_refresh()
-        with pytest.raises(HomeAssistantError, match="refreshing"):
-            client_username(entity)
+        assert client_ice_servers(entity) == []
     await entity._config_task
     camera.service.get_stream_info.assert_awaited_once()
 
