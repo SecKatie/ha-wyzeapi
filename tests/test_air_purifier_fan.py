@@ -110,41 +110,144 @@ def test_state_and_device_information(
     assert entity.percentage is None
     assert entity.preset_mode == "auto"
 
-    air_purifier.on = False
+    air_purifier.fan_mode = "off"
+    assert entity.is_on is False
     assert entity.percentage == 0
     assert entity.preset_mode is None
 
 
+@pytest.mark.parametrize("fan_mode", ["auto", "sleep", "min", "mid", "max", "turbo"])
+@pytest.mark.parametrize("power_property", [True, False])
+def test_power_state_comes_from_fan_mode(
+    entity: WyzeAirPurifierFan,
+    air_purifier: SimpleNamespace,
+    fan_mode: str,
+    power_property: bool,
+) -> None:
+    """The power property is ignored because it stays on for a purifier that is off."""
+    air_purifier.on = power_property
+
+    air_purifier.fan_mode = fan_mode
+    assert entity.is_on is True
+
+    air_purifier.fan_mode = "off"
+    assert entity.is_on is False
+
+
 @pytest.mark.asyncio
-async def test_set_percentage_turns_on_and_sets_mode(
+@pytest.mark.parametrize(
+    ("method", "value", "fan_mode"),
+    [
+        ("async_set_percentage", 50, "mid"),
+        ("async_set_preset_mode", "sleep", "sleep"),
+    ],
+)
+async def test_speed_or_preset_turns_on(
     entity: WyzeAirPurifierFan,
     service: SimpleNamespace,
     air_purifier: SimpleNamespace,
+    method: str,
+    value: int | str,
+    fan_mode: str,
 ) -> None:
-    """Selecting a speed turns on the purifier and updates its mode."""
-    air_purifier.on = False
+    """Selecting a speed or preset turns on the purifier with a single command."""
+    air_purifier.fan_mode = "off"
 
-    await entity.async_set_percentage(50)
+    await getattr(entity, method)(value)
 
-    service.turn_on.assert_awaited_once_with(air_purifier)
-    service.set_fan_mode.assert_awaited_once_with(air_purifier, "mid")
-    assert air_purifier.on is True
-    assert air_purifier.fan_mode == "mid"
+    service.set_fan_mode.assert_awaited_once_with(air_purifier, fan_mode)
+    service.turn_on.assert_not_awaited()
+    assert entity.is_on is True
+    assert air_purifier.fan_mode == fan_mode
     entity.async_schedule_update_ha_state.assert_called_once_with()
 
 
 @pytest.mark.asyncio
-async def test_turn_off_updates_optimistic_state(
+@pytest.mark.parametrize("method", ["async_turn_off", "async_set_percentage"])
+async def test_turn_off_sends_off_fan_mode(
+    entity: WyzeAirPurifierFan,
+    service: SimpleNamespace,
+    air_purifier: SimpleNamespace,
+    method: str,
+) -> None:
+    """Turning off, or choosing 0%, updates the state after the API call succeeds."""
+    args = (0,) if method == "async_set_percentage" else ()
+
+    await getattr(entity, method)(*args)
+
+    service.set_fan_mode.assert_awaited_once_with(air_purifier, "off")
+    service.turn_off.assert_not_awaited()
+    assert entity.is_on is False
+    assert entity.percentage == 0
+    entity.async_schedule_update_ha_state.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kwargs", "fan_mode"),
+    [
+        ({}, "auto"),
+        ({"percentage": 100}, "turbo"),
+        ({"preset_mode": "sleep"}, "sleep"),
+    ],
+    ids=["no-known-mode", "percentage", "preset"],
+)
+async def test_turn_on_sends_fan_mode(
+    entity: WyzeAirPurifierFan,
+    service: SimpleNamespace,
+    air_purifier: SimpleNamespace,
+    kwargs: dict[str, int | str],
+    fan_mode: str,
+) -> None:
+    """Turning on uses the requested mode, or auto when no earlier mode is known."""
+    air_purifier.fan_mode = "off"
+
+    await entity.async_turn_on(**kwargs)
+
+    service.set_fan_mode.assert_awaited_once_with(air_purifier, fan_mode)
+    service.turn_on.assert_not_awaited()
+    assert entity.is_on is True
+
+
+@pytest.mark.asyncio
+async def test_turn_on_restores_mode_set_from_home_assistant(
     entity: WyzeAirPurifierFan,
     service: SimpleNamespace,
     air_purifier: SimpleNamespace,
 ) -> None:
-    """Turning off updates the model after the API call succeeds."""
+    """Turning off and on again goes back to the mode that was running."""
+    await entity.async_set_percentage(75)
     await entity.async_turn_off()
+    await entity.async_turn_on()
 
-    service.turn_off.assert_awaited_once_with(air_purifier)
-    assert air_purifier.on is False
-    entity.async_schedule_update_ha_state.assert_called_once_with()
+    service.set_fan_mode.assert_awaited_with(air_purifier, "max")
+    assert entity.percentage == 75
+
+
+@pytest.mark.asyncio
+async def test_turn_on_restores_mode_seen_in_updates(
+    entity: WyzeAirPurifierFan,
+    service: SimpleNamespace,
+    air_purifier: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Modes changed elsewhere are remembered, but off and unknown modes are not."""
+    entity.hass = Mock()
+    monkeypatch.setattr(fan_module, "async_dispatcher_send", Mock())
+    service.update.return_value = air_purifier
+
+    # The library updates the same object in place.
+    air_purifier.fan_mode = "sleep"
+    await entity.async_update()
+    air_purifier.fan_mode = "turbo"
+    entity.async_update_callback(air_purifier)
+    for fan_mode in ("wind-tunnel", "off"):
+        air_purifier.fan_mode = fan_mode
+        entity.async_update_callback(air_purifier)
+
+    await entity.async_turn_on()
+
+    service.set_fan_mode.assert_awaited_once_with(air_purifier, "turbo")
 
 
 @pytest.mark.asyncio
@@ -184,12 +287,13 @@ async def test_api_failure_does_not_change_optimistic_state(
     expected_exception: type[HomeAssistantError],
 ) -> None:
     """Failures preserve confirmed state and expose the expected HA error."""
-    service.turn_off.side_effect = error
+    service.set_fan_mode.side_effect = error
 
     with pytest.raises(expected_exception):
         await entity.async_turn_off()
 
-    assert air_purifier.on is True
+    assert entity.is_on is True
+    assert air_purifier.fan_mode == "min"
     entity.async_schedule_update_ha_state.assert_not_called()
 
 
