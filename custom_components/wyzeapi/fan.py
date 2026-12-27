@@ -40,6 +40,10 @@ PRESET_MODES = [
     AirPurifierFanMode.AUTO.value,
     AirPurifierFanMode.SLEEP.value,
 ]
+# The purifier reports and accepts this fan mode when it is switched off. Its power
+# property (P3) can't be used: Wyze accepts writes to it and always reports it as on,
+# but the purifier ignores it (#932).
+FAN_MODE_OFF = "off"
 
 
 @token_exception_handler
@@ -87,6 +91,8 @@ class WyzeAirPurifierFan(FanEntity):
         self._air_purifier_service = air_purifier_service
         self._air_purifier = air_purifier
         self._attr_unique_id = f"{self._air_purifier.mac}-fan"
+        # Mode to go back to when turned on without a speed or preset.
+        self._last_active_fan_mode = AirPurifierFanMode.AUTO.value
 
     @property
     def device_info(self):
@@ -115,12 +121,12 @@ class WyzeAirPurifierFan(FanEntity):
     @property
     def is_on(self) -> bool:
         """Return true if the fan is on."""
-        return self._air_purifier.on
+        return self._air_purifier.fan_mode != FAN_MODE_OFF
 
     @property
     def percentage(self) -> int | None:
         """Return the current fan speed percentage."""
-        if not self._air_purifier.on:
+        if not self.is_on:
             return 0
         if self._air_purifier.fan_mode in ORDERED_NAMED_FAN_SPEEDS:
             return ordered_list_item_to_percentage(
@@ -131,8 +137,6 @@ class WyzeAirPurifierFan(FanEntity):
     @property
     def preset_mode(self) -> str | None:
         """Return the active fan preset mode."""
-        if not self._air_purifier.on:
-            return None
         if self._air_purifier.fan_mode in PRESET_MODES:
             return self._air_purifier.fan_mode
         return None
@@ -141,6 +145,26 @@ class WyzeAirPurifierFan(FanEntity):
     def speed_count(self) -> int:
         """Return the number of supported speeds."""
         return len(ORDERED_NAMED_FAN_SPEEDS)
+
+    def _remember_active_fan_mode(self) -> None:
+        """Remember the current fan mode if the purifier is running in one we know."""
+        fan_mode = self._air_purifier.fan_mode
+        if fan_mode in ORDERED_NAMED_FAN_SPEEDS or fan_mode in PRESET_MODES:
+            self._last_active_fan_mode = fan_mode
+
+    async def _async_set_fan_mode(self, fan_mode: str) -> None:
+        """Send a fan mode to the purifier and update the state once Wyze accepts it."""
+        try:
+            await self._air_purifier_service.set_fan_mode(self._air_purifier, fan_mode)
+        except (ParameterError, UnknownApiError) as err:
+            raise HomeAssistantError(f"Wyze returned an error: {err.args}") from err
+        except ClientConnectionError as err:
+            raise HomeAssistantError(err) from err
+        else:
+            self._air_purifier.fan_mode = fan_mode
+            self._remember_active_fan_mode()
+            self._just_updated = True
+            self.async_schedule_update_ha_state()
 
     @token_exception_handler
     async def async_turn_on(
@@ -157,30 +181,12 @@ class WyzeAirPurifierFan(FanEntity):
             await self.async_set_preset_mode(preset_mode)
             return
 
-        try:
-            await self._air_purifier_service.turn_on(self._air_purifier)
-        except (ParameterError, UnknownApiError) as err:
-            raise HomeAssistantError(f"Wyze returned an error: {err.args}") from err
-        except ClientConnectionError as err:
-            raise HomeAssistantError(err) from err
-        else:
-            self._air_purifier.on = True
-            self._just_updated = True
-            self.async_schedule_update_ha_state()
+        await self._async_set_fan_mode(self._last_active_fan_mode)
 
     @token_exception_handler
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the fan."""
-        try:
-            await self._air_purifier_service.turn_off(self._air_purifier)
-        except (ParameterError, UnknownApiError) as err:
-            raise HomeAssistantError(f"Wyze returned an error: {err.args}") from err
-        except ClientConnectionError as err:
-            raise HomeAssistantError(err) from err
-        else:
-            self._air_purifier.on = False
-            self._just_updated = True
-            self.async_schedule_update_ha_state()
+        await self._async_set_fan_mode(FAN_MODE_OFF)
 
     @token_exception_handler
     async def async_set_percentage(self, percentage: int) -> None:
@@ -191,19 +197,7 @@ class WyzeAirPurifierFan(FanEntity):
 
         fan_mode = percentage_to_ordered_list_item(ORDERED_NAMED_FAN_SPEEDS, percentage)
 
-        try:
-            if not self._air_purifier.on:
-                await self._air_purifier_service.turn_on(self._air_purifier)
-            await self._air_purifier_service.set_fan_mode(self._air_purifier, fan_mode)
-        except (ParameterError, UnknownApiError) as err:
-            raise HomeAssistantError(f"Wyze returned an error: {err.args}") from err
-        except ClientConnectionError as err:
-            raise HomeAssistantError(err) from err
-        else:
-            self._air_purifier.on = True
-            self._air_purifier.fan_mode = fan_mode
-            self._just_updated = True
-            self.async_schedule_update_ha_state()
+        await self._async_set_fan_mode(fan_mode)
 
     @token_exception_handler
     async def async_set_preset_mode(self, preset_mode: str) -> None:
@@ -211,21 +205,7 @@ class WyzeAirPurifierFan(FanEntity):
         if preset_mode not in PRESET_MODES:
             raise ValueError(f"Unsupported air purifier preset mode: {preset_mode}")
 
-        try:
-            if not self._air_purifier.on:
-                await self._air_purifier_service.turn_on(self._air_purifier)
-            await self._air_purifier_service.set_fan_mode(
-                self._air_purifier, preset_mode
-            )
-        except (ParameterError, UnknownApiError) as err:
-            raise HomeAssistantError(f"Wyze returned an error: {err.args}") from err
-        except ClientConnectionError as err:
-            raise HomeAssistantError(err) from err
-        else:
-            self._air_purifier.on = True
-            self._air_purifier.fan_mode = preset_mode
-            self._just_updated = True
-            self.async_schedule_update_ha_state()
+        await self._async_set_fan_mode(preset_mode)
 
     @token_exception_handler
     async def async_update(self) -> None:
@@ -234,6 +214,7 @@ class WyzeAirPurifierFan(FanEntity):
             self._air_purifier = await self._air_purifier_service.update(
                 self._air_purifier
             )
+            self._remember_active_fan_mode()
         else:
             self._just_updated = False
 
@@ -241,6 +222,7 @@ class WyzeAirPurifierFan(FanEntity):
     def async_update_callback(self, air_purifier: AirPurifier) -> None:
         """Update the fan state."""
         self._air_purifier = air_purifier
+        self._remember_active_fan_mode()
         self._dispatch_update()
         self.async_schedule_update_ha_state()
 
