@@ -221,7 +221,7 @@ class WyzeCamera(CameraEntity):
         camera_service: CameraService,
         camera: Camera,
         offer_semaphore: asyncio.Semaphore,
-    ):
+    ) -> None:
         """Initialize the camera."""
         super().__init__()
         self._camera_service = camera_service
