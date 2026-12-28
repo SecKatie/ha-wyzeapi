@@ -10,7 +10,7 @@ from bleak_retry_connector import establish_connection
 
 from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import PlatformNotReady
+from homeassistant.exceptions import HomeAssistantError, PlatformNotReady
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from wyzeapy.services.lock_service import LockService, Lock
 
@@ -112,9 +112,13 @@ class WyzeLockBoltCoordinator(DataUpdateCoordinator):
         await client.write_gatt_char(YDBLE_UART_TX_UUID, req, response=False)
 
     async def _send_lock_unlock(self, client: BleakClient, challenge, command):
-        l2_content = pack_l2_lock_unlock(
-            self._lock.ble_id, self._lock.ble_token, challenge, command
-        )
+        ble_id = self._lock.ble_id
+        ble_token = self._lock.ble_token
+        if ble_id is None or ble_token is None:
+            raise HomeAssistantError(
+                f"BLE credentials are not available for {self._lock.nickname}"
+            )
+        l2_content = pack_l2_lock_unlock(ble_id, ble_token, challenge, command)
         req = pack_l1(0, 2, l2_content)
         await client.write_gatt_char(YDBLE_UART_TX_UUID, req, response=False)
 

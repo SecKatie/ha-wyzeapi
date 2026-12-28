@@ -3,11 +3,14 @@
     "config": {
         "abort": {
             "already_configured": "Device is already configured",
+            "reauth_entry_missing": "The entry being reauthenticated no longer exists.",
+            "wrong_account": "Sign in with the same username stored in this entry.",
             "reauth_successful": "Reauthentication Successful"
         },
         "error": {
             "cannot_connect": "Failed to connect",
             "invalid_auth": "Invalid authentication",
+            "rate_limited": "Wyze is temporarily blocking logins from this network. Try again in a few hours.",
             "unknown": "Unexpected error"
         },
         "step": {

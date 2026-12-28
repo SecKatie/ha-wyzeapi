@@ -46,9 +46,32 @@ ATTRIBUTION = "Data provided by Wyze"
 SCAN_INTERVAL = timedelta(seconds=30)
 EFFECT_MODE = "effects mode"
 EFFECT_SUN_MATCH = "sun match"
-EFFECT_SHADOW = "shadow"
-EFFECT_LEAP = "leap"
-EFFECT_FLICKER = "flicker"
+# Effects available on every light strip
+LIGHTSTRIP_EFFECTS_BASE = {
+    "shadow": "1",
+    "leap": "2",
+    "flicker": "3",
+}
+# Effects only offered on specific models (keyed by product_model)
+LIGHTSTRIP_EFFECTS_BY_MODEL = {
+    "HL_LSLP": {  # Wyze Light Strip Pro
+        "marquee": "4",
+        "color focus": "5",
+        "water": "6",
+        "sea wave": "7",
+        "shooting star": "8",
+        "starlight": "9",
+    },
+}
+# Every known effect, used for name <-> value lookups
+LIGHTSTRIP_EFFECTS_MAP = {
+    **LIGHTSTRIP_EFFECTS_BASE,
+    **{
+        k: v
+        for effects in LIGHTSTRIP_EFFECTS_BY_MODEL.values()
+        for k, v in effects.items()
+    },
+}
 
 
 @token_exception_handler
@@ -65,7 +88,7 @@ async def async_setup_entry(
 
     bulb_service = await client.bulb_service
 
-    lights = [
+    lights: list[LightEntity] = [
         WyzeLight(bulb_service, light, config_entry)
         for light in await bulb_service.get_bulbs()
     ]
@@ -148,8 +171,8 @@ class WyzeLight(LightEntity):
         options = []
         self._local_control = self._config_entry.options.get(BULB_LOCAL_CONTROL)
 
-        if kwargs.get(ATTR_BRIGHTNESS) is not None:
-            brightness = round((kwargs.get(ATTR_BRIGHTNESS) / 255) * 100)
+        if (ha_brightness := kwargs.get(ATTR_BRIGHTNESS)) is not None:
+            brightness = round((ha_brightness / 255) * 100)
 
             options.append(create_pid_pair(PropertyIDs.BRIGHTNESS, str(brightness)))
 
@@ -166,9 +189,8 @@ class WyzeLight(LightEntity):
                 self._bulb.sun_match = False
                 _LOGGER.debug("Turning off sun match")
 
-        if kwargs.get(ATTR_COLOR_TEMP_KELVIN) is not None:
+        if (color_temp := kwargs.get(ATTR_COLOR_TEMP_KELVIN)) is not None:
             _LOGGER.debug("Setting color temp")
-            color_temp = kwargs.get(ATTR_COLOR_TEMP_KELVIN)
 
             options.append(create_pid_pair(PropertyIDs.COLOR_TEMP, str(color_temp)))
 
@@ -182,14 +204,12 @@ class WyzeLight(LightEntity):
             r, g, b = color_util.color_temperature_to_rgb(color_temp)
             self._bulb.color = color_util.color_rgb_to_hex(int(r), int(g), int(b))
 
-        if kwargs.get(ATTR_HS_COLOR) is not None and (
+        if (hs_color := kwargs.get(ATTR_HS_COLOR)) is not None and (
             self._device_type is DeviceTypes.MESH_LIGHT
             or self._device_type is DeviceTypes.LIGHTSTRIP
         ):
             _LOGGER.debug("Setting color")
-            color = color_util.color_rgb_to_hex(
-                *color_util.color_hs_to_RGB(*kwargs.get(ATTR_HS_COLOR))
-            )
+            color = color_util.color_rgb_to_hex(*color_util.color_hs_to_RGB(*hs_color))
 
             options.extend(
                 [
@@ -215,24 +235,17 @@ class WyzeLight(LightEntity):
                     self._local_control = False
                 options.append(create_pid_pair(PropertyIDs.COLOR_MODE, str(3)))
                 self._bulb.color_mode = "3"
-                if kwargs.get(ATTR_EFFECT) == EFFECT_SHADOW:
-                    _LOGGER.debug("Setting Shadow Effect")
+                if self._bulb.sun_match:
+                    options.append(create_pid_pair(PropertyIDs.SUN_MATCH, str(0)))
+                    self._bulb.sun_match = False
+                effect = kwargs.get(ATTR_EFFECT)
+                if effect in LIGHTSTRIP_EFFECTS_MAP:
+                    _LOGGER.debug("Setting %s effect", effect)
+                    value = LIGHTSTRIP_EFFECTS_MAP[effect]
                     options.append(
-                        create_pid_pair(PropertyIDs.LIGHTSTRIP_EFFECTS, str(1))
+                        create_pid_pair(PropertyIDs.LIGHTSTRIP_EFFECTS, value)
                     )
-                    self._bulb.effects = "1"
-                elif kwargs.get(ATTR_EFFECT) == EFFECT_LEAP:
-                    _LOGGER.debug("Setting Leap Effect")
-                    options.append(
-                        create_pid_pair(PropertyIDs.LIGHTSTRIP_EFFECTS, str(2))
-                    )
-                    self._bulb.effects = "2"
-                elif kwargs.get(ATTR_EFFECT) == EFFECT_FLICKER:
-                    _LOGGER.debug("Setting Flicker Effect")
-                    options.append(
-                        create_pid_pair(PropertyIDs.LIGHTSTRIP_EFFECTS, str(3))
-                    )
-                    self._bulb.effects = "3"
+                    self._bulb.effects = value
 
         _LOGGER.debug("Turning on light")
         try:
@@ -283,6 +296,8 @@ class WyzeLight(LightEntity):
     @property
     def hs_color(self):
         """Return the HS color."""
+        if self._bulb.color is None:
+            return None
         return color_util.color_RGB_to_hs(
             *color_util.rgb_hex_to_rgb_list(self._bulb.color)
         )
@@ -305,12 +320,10 @@ class WyzeLight(LightEntity):
         )
 
         if self._device_type is DeviceTypes.LIGHTSTRIP and self._bulb.color_mode == "3":
-            if self._bulb.effects == "1":
-                dev_info["effect_mode"] = "Shadow"
-            elif self._bulb.effects == "2":
-                dev_info["effect_mode"] = "Leap"
-            elif self._bulb.effects == "3":
-                dev_info["effect_mode"] = "Flicker"
+            names = {v: k.title() for k, v in LIGHTSTRIP_EFFECTS_MAP.items()}
+            dev_info["effect_mode"] = names.get(
+                self._bulb.effects, f"Unknown ({self._bulb.effects})"
+            )
 
         if (
             self._device_type is DeviceTypes.MESH_LIGHT
@@ -336,10 +349,24 @@ class WyzeLight(LightEntity):
         return self._bulb.color_temp
 
     @property
+    def effect(self):
+        """Return the currently active effect."""
+        if self._bulb.sun_match:
+            return EFFECT_SUN_MATCH
+        if self._device_type is DeviceTypes.LIGHTSTRIP and self._bulb.color_mode == "3":
+            names = {v: k for k, v in LIGHTSTRIP_EFFECTS_MAP.items()}
+            return names.get(self._bulb.effects)
+        return None
+
+    @property
     def effect_list(self):
         """Return the list of effects."""
         if self._device_type is DeviceTypes.LIGHTSTRIP:
-            return [EFFECT_SHADOW, EFFECT_LEAP, EFFECT_FLICKER, EFFECT_SUN_MATCH]
+            effects = {
+                **LIGHTSTRIP_EFFECTS_BASE,
+                **LIGHTSTRIP_EFFECTS_BY_MODEL.get(self._bulb.product_model, {}),
+            }
+            return [*effects, EFFECT_SUN_MATCH]
         return [EFFECT_SUN_MATCH]
 
     @property

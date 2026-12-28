@@ -8,6 +8,7 @@
         "error": {
             "cannot_connect": "Falhou ao conectar",
             "invalid_auth": "Autenticação inválida",
+            "rate_limited": "A Wyze está bloqueando temporariamente os logins desta rede. Tente novamente em algumas horas.",
             "unknown": "Erro inesperado"
         },
         "step": {

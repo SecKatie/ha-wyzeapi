@@ -64,14 +64,18 @@ class WyzeHomeMonitoring(AlarmControlPanelEntity):
     _attr_name = None
 
     def __init__(self, hms_service: HMSService):
-        self._attr_unique_id = hms_service.hms_id
+        hms_id = hms_service.hms_id
+        if hms_id is None:
+            raise ValueError("Wyze Home Monitoring is not available for this account")
+        self._attr_unique_id = hms_id
+        self._hms_id = hms_id
 
         self._hms_service = hms_service
         self._state = AlarmControlPanelState.DISARMED
         self._server_out_of_sync = False
 
     @property
-    def alarm_state(self) -> str:
+    def alarm_state(self) -> AlarmControlPanelState | None:
         return self._state
 
     # NotImplemented Methods
@@ -98,7 +102,7 @@ class WyzeHomeMonitoring(AlarmControlPanelEntity):
         except ClientConnectionError as err:
             raise HomeAssistantError(err) from err
         else:
-            self._state = "disarmed"
+            self._state = AlarmControlPanelState.DISARMED
             self._server_out_of_sync = True
 
     @token_exception_handler
@@ -110,7 +114,7 @@ class WyzeHomeMonitoring(AlarmControlPanelEntity):
         except ClientConnectionError as err:
             raise HomeAssistantError(err) from err
         else:
-            self._state = "armed_home"
+            self._state = AlarmControlPanelState.ARMED_HOME
             self._server_out_of_sync = True
 
     @token_exception_handler
@@ -122,11 +126,11 @@ class WyzeHomeMonitoring(AlarmControlPanelEntity):
         except ClientConnectionError as err:
             raise HomeAssistantError(err) from err
         else:
-            self._state = "armed_away"
+            self._state = AlarmControlPanelState.ARMED_AWAY
             self._server_out_of_sync = True
 
     @property
-    def supported_features(self) -> int:
+    def supported_features(self) -> AlarmControlPanelEntityFeature:
         return (
             AlarmControlPanelEntityFeature.ARM_HOME
             | AlarmControlPanelEntityFeature.ARM_AWAY
@@ -135,7 +139,7 @@ class WyzeHomeMonitoring(AlarmControlPanelEntity):
     @property
     def device_info(self) -> DeviceInfo:
         return DeviceInfo(
-            identifiers={(DOMAIN, self.unique_id)},
+            identifiers={(DOMAIN, self._hms_id)},
             name=self.NAME,
             manufacturer=self.MANUFACTURER,
             model=self.DEVICE_MODEL,
@@ -151,7 +155,7 @@ class WyzeHomeMonitoring(AlarmControlPanelEntity):
         """Update the entity with data from the Wyze servers"""
 
         if not self._server_out_of_sync:
-            state = await self._hms_service.update(self._hms_service.hms_id)
+            state = await self._hms_service.update(self._hms_id)
             if state is HMSMode.DISARMED:
                 self._state = AlarmControlPanelState.DISARMED
             elif state is HMSMode.AWAY:

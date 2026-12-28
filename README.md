@@ -34,20 +34,26 @@ or paying for a Nabu Casa subscription. None of this could happen without them.
 
 After you have done that if you feel like my work has been valuable to you I welcome your support through BuyMeACoffee or Github Sponsers in the right hand menu.
 
-## Installation (HACS) - Highly Recommended
+## Requirements
 
-1. Have HACS installed, this will allow you to easily update
-2. Add [https://github.com/SecKatie/ha-wyzeapi](https://github.com/SecKatie/ha-wyzeapi) as a custom
-   repository as Type: Integration
-3. Click install under "Wyze Bulb and Switch Api Integration" in the Integration tab
+Home Assistant **2026.11.0 or newer**. HACS installs the Wyze library
+automatically.
+
+See [what changed in 0.1.44](RELEASE_NOTES.md) before updating.
+
+## Installation using Marketplace (formerly HACS) - Highly Recommended
+
+1. Navigate to _Marketplace_ under the _Settings_ interface
+2. Search for _Wyze_ under the _Browse_ tab
+3. Install the integration 
 4. Restart HA
-5. Navigate to _Integrations_ in the config interface.
+5. Navigate to _Devices and services_ in the _Settings_ interface.
 6. Click _ADD INTEGRATION_
-7. Search for _Wyze Home Assistant Integration_
-   **NOTE:** If _Wyze Home Assistant Integration_ does not appear, hard refresh the browser (ctrl+F5) and search again
-9. Enter your email, password, keyid & apikey when prompted.
+7. Search for _Wyze_
+   **NOTE:** If _Wyze_ does not appear, hard refresh the browser (ctrl+F5) and search again
+8. Enter your email, password, keyid & apikey when prompted.
    **NOTE:** If you do not know how to generate your keyid & apikey, please see the following official Wyze documentation: [Creating an API Key](https://support.wyze.com/hc/en-us/articles/16129834216731-Creating-an-API-Key)
-10. Click _SUBMIT_ and profit!
+9. Click _SUBMIT_ and profit!
 
 ## Usage
 
@@ -58,6 +64,10 @@ After you have done that if you feel like my work has been valuable to you I wel
     * Camera motion sensors: https://www.home-assistant.io/integrations/binary_sensor/
 
 ## Contributing
+
+The default development environment uses Python 3.14.2 or newer (below 3.15)
+and Home Assistant 2026.11.0. Compatibility CI tests the minimum supported HA
+version with only the manifest requirements, the way HACS installs it.
 
 * For development contributions please join our IRC channel #wyzeapi on Libre.Chat
 * For instructions on intercepting data from the Wyze app see: https://mulliken.net/p/intercepting-pinned-tls-connections-on-android/

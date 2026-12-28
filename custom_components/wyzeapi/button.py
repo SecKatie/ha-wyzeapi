@@ -111,7 +111,7 @@ class WyzeIrrigationZoneButton(ButtonEntity):
         )
 
     @property
-    def device_class(self) -> str:
+    def device_class(self) -> ButtonDeviceClass:
         """Return the device class of the button."""
         return ButtonDeviceClass.RESTART
 
@@ -256,7 +256,7 @@ class WyzeIrrigationStopAllButton(ButtonEntity):
         )
 
     @property
-    def device_class(self) -> str:
+    def device_class(self) -> ButtonDeviceClass:
         """Return the device class of the button."""
         return ButtonDeviceClass.RESTART
 
