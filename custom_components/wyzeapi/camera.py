@@ -1,25 +1,26 @@
 """Wyze Camera integration for Home Assistant."""
 
-import base64
-import json
 import asyncio
+import base64
+from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import datetime, timedelta
-from collections.abc import Callable
-from typing import Any
+import json
 import logging
-import uuid
 import re
 from time import monotonic
+from typing import Any
+from urllib.parse import urlparse
 
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.components.camera import Camera as CameraEntity, CameraEntityFeature
 from homeassistant.components.camera.webrtc import (
-    WebRTCClientConfiguration,
-    WebRTCSendMessage,
     WebRTCAnswer,
     WebRTCCandidate,
+    WebRTCClientConfiguration,
+    WebRTCSendMessage,
 )
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -28,7 +29,10 @@ from homeassistant.util.ssl import get_default_context
 from propcache.api import cached_property
 from webrtc_models import RTCConfiguration, RTCIceCandidateInit, RTCIceServer
 from websockets.asyncio.client import connect as websocket_connect
-from wyzeapy import Wyzeapy, CameraService
+from websockets.exceptions import InvalidStatus
+from wyzeapy import CameraService, Wyzeapy
+from wyzeapy.const import PHONE_ID
+from wyzeapy.exceptions import LoginError
 from wyzeapy.services.camera_service import Camera, DEVICEMGMT_API_MODELS
 
 from .const import CAMERA_UPDATED, CAMERAS_WITH_BATTERIES, CONF_CLIENT, DOMAIN
@@ -44,6 +48,54 @@ _WEBRTC_REFRESH_INTERVAL = timedelta(seconds=60)
 _WEBRTC_CONFIG_MAX_AGE = 180
 _WEBRTC_REFRESH_AFTER = 120
 _WEBRTC_KEEP_WARM = 600
+
+# Keep the startup prefetch so the native dashboard can request ICE servers as
+# soon as the entities are created. Device refreshes stay limited because they
+# are not needed for WebRTC startup; the initial stream-info requests are
+# short-lived and run together so one offline camera cannot delay its peers.
+CAMERA_REFRESH_CONCURRENCY = 3
+WEBRTC_OFFER_CONCURRENCY = 3
+WEBRTC_OFFER_ATTEMPTS = 2
+WEBRTC_OFFER_RETRY_DELAY = 0.5
+CAMERA_SETUP_TIMEOUT = 15
+CAMERA_INITIAL_CONFIG_TIMEOUT = 8
+
+
+def _ice_candidate_type(candidate: str | None) -> str:
+    """Return only the ICE candidate type, never its address or credentials."""
+    if not candidate:
+        return "none"
+    match = re.search(r"\btyp\s+(host|srflx|prflx|relay)\b", candidate)
+    return match.group(1) if match else "unknown"
+
+
+def _sdp_summary(sdp: str | None) -> str:
+    """Summarize an SDP answer without logging its contents."""
+    if not sdp:
+        return "media=none candidate_types=none"
+    media: list[str] = []
+    sections = re.split(r"(?=m=)", sdp)
+    for section in sections:
+        match = re.match(r"m=(audio|video|application)\s", section)
+        if match is None:
+            continue
+        kind = match.group(1)
+        direction_match = re.search(
+            r"^a=(sendrecv|sendonly|recvonly|inactive)$",
+            section,
+            re.MULTILINE,
+        )
+        direction = direction_match.group(1) if direction_match else "unset"
+        codecs = sorted(
+            set(re.findall(r"^a=rtpmap:\d+\s+([^/\s]+)", section, re.MULTILINE))
+        )
+        media.append(f"{kind}:{direction}:{','.join(codecs) or 'none'}")
+
+    candidate_pattern = r"\ba=candidate:[^\r\n]*?\btyp\s+(host|srflx|prflx|relay)\b"
+    candidate_types = sorted(set(re.findall(candidate_pattern, sdp)))
+    media_str = ";".join(media) or "none"
+    candidates_str = ",".join(candidate_types) or "none"
+    return f"media={media_str} candidate_types={candidates_str}"
 
 
 def strip_h264_mode0(sdp: str) -> str:
@@ -91,6 +143,98 @@ def strip_h264_mode0(sdp: str) -> str:
     return "".join(kept_lines)
 
 
+async def _update_camera(
+    camera_service: CameraService,
+    camera: Camera,
+    semaphore: asyncio.Semaphore,
+) -> Camera:
+    """Update one camera without preventing the other cameras from loading."""
+    async with semaphore:
+        try:
+            return await asyncio.wait_for(
+                camera_service.update(camera),
+                timeout=CAMERA_SETUP_TIMEOUT,
+            )
+        except LoginError:
+            raise
+        except Exception as err:
+            # One camera that cannot be updated (offline, or deleted from the
+            # account but still in the cached device list, which answers 3005
+            # "unauthorized operation") must not take down the whole platform.
+            # AccessTokenError lands here too: wyzeapy marks the token expired
+            # and refreshes it on the next call, so it is not a login failure.
+            _LOGGER.warning(
+                "Error updating camera %s during setup, keeping un-updated properties: %r",
+                camera.nickname,
+                err,
+            )
+            return camera
+
+
+async def _prefetch_camera_config(
+    camera: "WyzeCamera",
+    semaphore: asyncio.Semaphore | None = None,
+    timeout: float = CAMERA_SETUP_TIMEOUT,
+) -> None:
+    """Prefetch one camera's WebRTC config without blocking its peers."""
+    async with semaphore if semaphore is not None else nullcontext():
+        try:
+            await asyncio.wait_for(camera.config_fetch(), timeout=timeout)
+        except LoginError:
+            raise
+        except TimeoutError:
+            _LOGGER.warning(
+                "Timed out fetching WebRTC session configuration for camera %s",
+                camera.name,
+            )
+        except Exception as err:
+            # A camera can be offline while the rest of the account is healthy.
+            _LOGGER.warning(
+                "Error fetching WebRTC session configuration for camera %s: %s",
+                camera.name,
+                err,
+            )
+
+
+async def _prefetch_initial_camera_configs(cameras: list["WyzeCamera"]) -> None:
+    """Fetch initial ICE configuration before registering camera entities."""
+    await asyncio.gather(
+        *(
+            _prefetch_camera_config(
+                camera,
+                timeout=CAMERA_INITIAL_CONFIG_TIMEOUT,
+            )
+            for camera in cameras
+        )
+    )
+
+
+async def _initialize_cameras(
+    camera_service: CameraService,
+    cameras: list["WyzeCamera"],
+) -> None:
+    """Refresh camera state after entity creation."""
+    update_semaphore = asyncio.Semaphore(CAMERA_REFRESH_CONCURRENCY)
+    try:
+        updated_devices = await asyncio.gather(
+            *(
+                _update_camera(camera_service, camera.camera, update_semaphore)
+                for camera in cameras
+            )
+        )
+        for camera, updated_device in zip(cameras, updated_devices, strict=True):
+            camera.update_camera(updated_device)
+        _LOGGER.debug(
+            "Wyze camera initialization completed for %d cameras",
+            len(cameras),
+        )
+    except LoginError as err:
+        _LOGGER.error(
+            "Wyze camera initialization stopped because authentication failed: %s",
+            err,
+        )
+
+
 @token_exception_handler
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -109,52 +253,45 @@ async def async_setup_entry(
     client: Wyzeapy = hass.data[DOMAIN][config_entry.entry_id][CONF_CLIENT]
     camera_service = await client.camera_service
     camera_devices = await camera_service.get_cameras()
+    _LOGGER.debug("Wyze API returned %d cameras during setup", len(camera_devices))
 
-    # Create a camera entity for each camera device
-    cameras = []
-    for device in camera_devices:
-        # Refresh the device's state (power, availability, motion, events)
-        try:
-            device = await camera_service.update(device)
-        except Exception as e:
-            # One camera that cannot be updated (offline, or deleted from the
-            # account but still in the cached device list, which answers 3005
-            # "unauthorized operation") must not take down the whole platform.
-            # Keep the un-updated device so its entity still exists.
-            # AccessTokenError lands here too: wyzeapy marks the token expired
-            # and refreshes it on the next call, so it is not a login failure.
-            _LOGGER.warning(
-                "Error updating camera %s during setup, adding it without "
-                "updated properties: %r",
-                device.nickname,
-                e,
-            )
-        cameras.extend([WyzeCamera(camera_service, device)])
-
-    for camera in cameras:
-        # Pre-seed the ICE server config by fetching it during setup, so the frontend can collect ICE servers before the offer
-        try:
-            await camera.config_fetch()
-        except Exception as e:
-            # Don't block startup if the config fetch fails, but log the error
-            _LOGGER.warning(
-                "Error fetching WebRTC session configuration for camera %s: %s",
-                camera.name,
-                e,
-            )
-
-    _LOGGER.debug("Wyze camera component setup complete")
+    # Register entities as soon as the account's camera list is available.
+    # Fetching the initial WebRTC configuration must finish before registration:
+    # the native dashboard asks for ICE servers synchronously and cannot retry
+    # a failed get_client_config request until the user opens the camera.
+    offer_semaphore = asyncio.Semaphore(WEBRTC_OFFER_CONCURRENCY)
+    cameras = [
+        WyzeCamera(camera_service, device, offer_semaphore)
+        for device in camera_devices
+    ]
+    await _prefetch_initial_camera_configs(cameras)
     async_add_entities(cameras, True)
+    _LOGGER.debug("Wyze camera setup created %d camera entities", len(cameras))
+    if cameras:
+        hass.async_create_task(
+            _initialize_cameras(camera_service, cameras),
+            name=f"wyzeapi_initialize_cameras_{config_entry.entry_id}",
+        )
 
 
 class WyzeCamera(CameraEntity):
     """Representation of a Wyze Camera."""
 
-    def __init__(self, camera_service: CameraService, camera: Camera):
+    def __init__(
+        self,
+        camera_service: CameraService,
+        camera: Camera,
+        offer_semaphore: asyncio.Semaphore | None = None,
+    ) -> None:
         """Initialize the camera."""
         super().__init__()
         self._camera_service = camera_service
         self._camera = camera
+        self._offer_semaphore = (
+            offer_semaphore
+            if offer_semaphore is not None
+            else asyncio.Semaphore(WEBRTC_OFFER_CONCURRENCY)
+        )
         self.name = camera.nickname
         self._attr_unique_id = camera.mac
         self.brand = "Wyze"
@@ -168,6 +305,25 @@ class WyzeCamera(CameraEntity):
         self._last_viewed_at: float | None = None
         self._config_lock = asyncio.Lock()
         self._config_task: asyncio.Task | None = None
+        # KVS/Gwell can reject overlapping negotiations for the same camera.
+        # Serialize only the offer handshake; established media sessions remain
+        # independent until a new viewer replaces them.
+        self._offer_lock = asyncio.Lock()
+
+    @property
+    def camera(self) -> Camera:
+        """Return the underlying Wyze camera object."""
+        return self._camera
+
+    @callback
+    def update_camera(self, camera: Camera) -> None:
+        """Replace the underlying camera after its background refresh."""
+        self._camera = camera
+        self.name = camera.nickname
+        self.model = camera.product_model
+        self.__dict__.pop("is_streaming", None)
+        if self.hass is not None and self.entity_id is not None:
+            self.async_write_ha_state()
 
     async def config_fetch(self) -> dict:
         """Refresh the cache atomically; a failed fetch must not renew its age."""
@@ -242,6 +398,7 @@ class WyzeCamera(CameraEntity):
     def handle_camera_update(self, camera: Camera) -> None:
         """Update the camera whenever there is an update."""
         self._camera = camera
+        self.__dict__.pop("is_streaming", None)
         self.async_write_ha_state()
 
     async def async_added_to_hass(self) -> None:
@@ -319,7 +476,7 @@ class WyzeCamera(CameraEntity):
             # and start this one with Home Assistant's own ICE servers.
             self._async_schedule_webrtc_config_refresh()
             return WebRTCClientConfiguration(
-                configuration=RTCConfiguration(ice_servers=[]), data_channel="data"
+                configuration=RTCConfiguration(ice_servers=[])
             )
 
         config = self._cached_config
@@ -336,63 +493,159 @@ class WyzeCamera(CameraEntity):
                 )
             )
 
+        _LOGGER.debug("ICE servers for camera %s: %s", self.name, ice_servers)
         configuration = RTCConfiguration(ice_servers=ice_servers)
-        return WebRTCClientConfiguration(
-            configuration=configuration, data_channel="data"
-        )
+        # Wyze cameras publish audio/video only. Requesting a data channel
+        # makes the HA frontend add an `m=application` section to the offer;
+        # the Gwell signaling endpoint silently drops those offers instead of
+        # returning an SDP answer.
+        return WebRTCClientConfiguration(configuration=configuration)
 
     async def async_handle_async_webrtc_offer(
         self, offer_sdp: str, session_id: str, send_message: WebRTCSendMessage
     ) -> None:
         """Handle an incoming WebRTC offer from the frontend."""
+        started_at = monotonic()
         _LOGGER.debug(
             "Handling WebRTC offer for camera %s with session ID %s",
             self.name,
             session_id,
         )
-
-        # Battery cameras must be told to wake and join the KVS signaling
-        # channel; without this the offer goes to a channel with no master
-        # and no answer ever arrives. Mirrors the my.wyze.com client, which
-        # runs the iot-device wakeup action before sending its offer. Wired
-        # models share this API, but for them "wakeup" powers on a camera the
-        # user turned off, so only battery cameras are woken.
-        if (
-            self._camera.product_model in DEVICEMGMT_API_MODELS
-            and self._camera.product_model in CAMERAS_WITH_BATTERIES
-        ):
-            try:
-                await self._camera_service.turn_on(self._camera)
-                _LOGGER.debug("Sent wakeup for camera %s", self.name)
-            except Exception as err:
-                _LOGGER.warning("Wakeup failed for camera %s: %s", self.name, err)
-
-        # Always fetch a truly fresh config so the signaling URL and ICE servers
-        # are never stale — KVS signed URLs are single-use and short-lived.
-        self._last_viewed_at = monotonic()
-        config = await self.config_fetch()
-
-        self.sessions[session_id] = WyzeCameraWebRTCSession(
-            session_id, self, send_message, config
+        _LOGGER.debug(
+            "Wyze WebRTC offer started: camera=%s model=%s offer_bytes=%d",
+            self.name,
+            self.model,
+            len(offer_sdp),
         )
-        await self.sessions[session_id].send_offer(offer_sdp)
 
-        pending = self._pending_candidates.pop(session_id, None)
-        if pending:
+        # KVS signed URLs are single-use and short-lived. Limit the setup
+        # burst globally and serialize handshakes for this camera.
+        async with self._offer_semaphore, self._offer_lock:
+            self._replace_active_webrtc_sessions(session_id)
+
+            # Battery cameras must be told to wake and join the KVS signaling
+            # channel; without this the offer goes to a channel with no master
+            # and no answer ever arrives. Mirrors the my.wyze.com client, which
+            # runs the iot-device wakeup action before sending its offer. Wired
+            # models share this API, but for them "wakeup" powers on a camera the
+            # user turned off, so only battery cameras are woken.
+            if (
+                self._camera.product_model in DEVICEMGMT_API_MODELS
+                and self._camera.product_model in CAMERAS_WITH_BATTERIES
+            ):
+                try:
+                    await self._camera_service.turn_on(self._camera)
+                    _LOGGER.debug("Sent wakeup for camera %s", self.name)
+                except Exception as err:
+                    _LOGGER.warning("Wakeup failed for camera %s: %s", self.name, err)
+
+            pending = self._pending_candidates.pop(session_id, [])
+            for attempt in range(1, WEBRTC_OFFER_ATTEMPTS + 1):
+                try:
+                    # Always fetch a truly fresh config so the signaling URL
+                    # and ICE servers are never stale after a rejected URL.
+                    self._last_viewed_at = monotonic()
+                    config = await self.config_fetch()
+                    signaling_host = (
+                        urlparse(str(config.get("signaling_url") or "")).hostname
+                        or "unknown"
+                    )
+                    _LOGGER.debug(
+                        "Wyze WebRTC config ready: camera=%s model=%s elapsed=%.2fs host=%s ice_servers=%d attempt=%d",
+                        self.name,
+                        self.model,
+                        monotonic() - started_at,
+                        signaling_host,
+                        len(config.get("ice_servers", [])),
+                        attempt,
+                    )
+
+                    session = WyzeCameraWebRTCSession(
+                        session_id,
+                        self,
+                        send_message,
+                        config,
+                    )
+                    self.sessions[session_id] = session
+                    await session.send_offer(offer_sdp)
+                except InvalidStatus as err:
+                    self._discard_webrtc_session(session_id)
+                    _LOGGER.warning(
+                        "Wyze WebRTC signaling rejected: camera=%s model=%s status=%s attempt=%d/%d",
+                        self.name,
+                        self.model,
+                        getattr(
+                            getattr(err, "response", None),
+                            "status_code",
+                            "unknown",
+                        ),
+                        attempt,
+                        WEBRTC_OFFER_ATTEMPTS,
+                    )
+                    if attempt == WEBRTC_OFFER_ATTEMPTS:
+                        raise
+                    await asyncio.sleep(WEBRTC_OFFER_RETRY_DELAY)
+                    continue
+                except Exception:
+                    self._discard_webrtc_session(session_id)
+                    raise
+
+                _LOGGER.debug(
+                    "Wyze WebRTC SDP offer sent: camera=%s model=%s elapsed=%.2fs attempt=%d",
+                    self.name,
+                    self.model,
+                    monotonic() - started_at,
+                    attempt,
+                )
+
+                pending.extend(self._pending_candidates.pop(session_id, []))
+                if pending:
+                    _LOGGER.debug(
+                        "Flushing %d buffered ICE candidates for camera %s session %s",
+                        len(pending),
+                        self.name,
+                        session_id,
+                    )
+                    try:
+                        for cand in pending:
+                            await session.send_candidate(cand)
+                    except Exception:
+                        self._discard_webrtc_session(session_id)
+                        raise
+                return
+
+    def _discard_webrtc_session(self, session_id: str) -> None:
+        """Remove a failed session without discarding candidates for a retry."""
+        session = self.sessions.pop(session_id, None)
+        if session is not None:
+            session.close_connection()
+
+    def _replace_active_webrtc_sessions(self, new_session_id: str) -> None:
+        """Close older viewers before starting a new Wyze camera session.
+
+        Wyze routes signaling using one account phone ID and some camera
+        channels do not reliably answer concurrent viewers. Keeping stale
+        sessions alive also makes switching from desktop to mobile fail even
+        though the first viewer negotiated successfully.
+        """
+        for session_id, session in list(self.sessions.items()):
+            if session_id == new_session_id:
+                continue
             _LOGGER.debug(
-                "Flushing %d buffered ICE candidates for camera %s session %s",
-                len(pending),
+                "Replacing existing Wyze WebRTC session: camera=%s old_session=%s",
                 self.name,
                 session_id,
             )
-            for cand in pending:
-                await self.sessions[session_id].send_candidate(cand)
+            session.close_connection()
+            self.sessions.pop(session_id, None)
+            self._pending_candidates.pop(session_id, None)
 
     async def async_on_webrtc_candidate(
         self, session_id: str, candidate: RTCIceCandidateInit
     ) -> None:
         """Handle an incoming ICE candidate for a WebRTC session."""
-        if session_id not in self.sessions:
+        session = self.sessions.get(session_id)
+        if session is None or not session.is_connected:
             self._pending_candidates.setdefault(session_id, []).append(candidate)
             _LOGGER.debug(
                 "Buffered ICE candidate for camera %s session %s (session not ready yet)",
@@ -401,7 +654,7 @@ class WyzeCamera(CameraEntity):
             )
             return
 
-        await self.sessions[session_id].send_candidate(candidate)
+        await session.send_candidate(candidate)
 
     def close_webrtc_session(self, session_id: str) -> None:
         """Close a WebRTC session and clean up resources."""
@@ -434,6 +687,7 @@ class WyzeCameraWebRTCSession:
         self.config = config
         self.sdp_offer = None
         self.sdp_answer = None
+        self._offer_sent_at: float | None = None
         # Set once connect() succeeds; send_candidate waits on this instead of reconnecting
         self._connected = asyncio.Event()
         # KVS does not buffer messages for a master that has not joined yet.
@@ -446,6 +700,11 @@ class WyzeCameraWebRTCSession:
         self._answered = False
         self._reoffer_task: asyncio.Task | None = None
 
+    @property
+    def is_connected(self) -> bool:
+        """Return whether the signaling WebSocket is ready for candidates."""
+        return self._connected.is_set() and self.websocket is not None
+
     async def connect(self):
         """Establish the WebSocket connection to the KVS signaling URL.
         This is called lazily from send_offer() to ensure we have the latest config
@@ -455,6 +714,7 @@ class WyzeCameraWebRTCSession:
         # that can change SigV4 canonical encoding and make KVS reject the handshake.
         # Instead, only "undouble" percent-escapes by converting "%25xx" -> "%xx",
         # leaving "%3A", "%2F", etc. intact.
+        started_at = monotonic()
         signaling_url = self.config["signaling_url"]
         for _ in range(3):
             if "%25" not in signaling_url:
@@ -467,6 +727,13 @@ class WyzeCameraWebRTCSession:
             "WebSocket connection established for camera %s with session ID %s",
             self.camera.name,
             self.session_id,
+        )
+        _LOGGER.debug(
+            "Wyze WebRTC websocket connected: camera=%s model=%s elapsed=%.2fs host=%s",
+            self.camera.name,
+            getattr(self.camera, "model", "unknown"),
+            monotonic() - started_at,
+            urlparse(signaling_url).hostname or "unknown",
         )
         self._connected.set()
         asyncio.create_task(self.run_loop())
@@ -485,11 +752,15 @@ class WyzeCameraWebRTCSession:
         offer = {"type": "offer", "sdp": offer_sdp}
         payload = {
             "action": "SDP_OFFER",
-            "recipientClientId": "ada06f08-87f4-4e13-b699-e82db8517ae5",
+            # Wyze's Gwell WebRTC endpoint routes the offer to the app
+            # installation that requested the stream. This must be the same
+            # phone_id used by wyzeapy for the API session; a fixed UUID works
+            # intermittently on KVS cameras but leaves Gwell cameras waiting
+            # forever for an SDP answer.
+            "recipientClientId": PHONE_ID,
             "messagePayload": base64.b64encode(
                 json.dumps(offer, separators=(",", ":")).encode()
             ).decode(),
-            "correlationId": str(uuid.uuid4()),
         }
         str_payload = json.dumps(payload)
         _LOGGER.debug(
@@ -499,6 +770,7 @@ class WyzeCameraWebRTCSession:
             str_payload,
         )
         await self.websocket.send(str_payload)
+        self._offer_sent_at = monotonic()
         self._offer_payload_str = str_payload
         if self._reoffer_task is None:
             self._reoffer_task = asyncio.create_task(self._reoffer_loop())
@@ -565,7 +837,7 @@ class WyzeCameraWebRTCSession:
             candidate_payload["usernameFragment"] = match.group(1)
         payload = {
             "action": "ICE_CANDIDATE",
-            "recipientClientId": "ada06f08-87f4-4e13-b699-e82db8517ae5",
+            "recipientClientId": PHONE_ID,
             "messagePayload": base64.b64encode(
                 json.dumps(candidate_payload, separators=(",", ":")).encode()
             ).decode(),
@@ -680,12 +952,18 @@ class WyzeCameraWebRTCSession:
                             sdp_m_line_index=candidate_data.get("sdpMLineIndex"),
                             user_fragment=candidate_data.get("usernameFragment"),
                         )
+                        _LOGGER.debug(
+                            "Wyze WebRTC ICE candidate received: camera=%s model=%s type=%s",
+                            self.camera.name,
+                            getattr(self.camera, "model", "unknown"),
+                            _ice_candidate_type(candidate_data.get("candidate")),
+                        )
                         self.callback(WebRTCCandidate(candidate=rtccandidate))
                     case "SDP_ANSWER":
                         # Re-sent offers can produce more than one answer once the
                         # camera joins; forwarding a second answer would corrupt the
                         # frontend's peer connection state, so only the first counts.
-                        if self._answered:
+                        if self._answered or self.sdp_answer is not None:
                             _LOGGER.debug(
                                 "Ignoring duplicate SDP answer for camera %s session %s",
                                 self.camera.name,
@@ -702,13 +980,30 @@ class WyzeCameraWebRTCSession:
                             sdp = answer_str
                         self.sdp_answer = sdp
                         self.force_correct_sdp_answer()
+                        offer_elapsed = (
+                            monotonic() - self._offer_sent_at
+                            if self._offer_sent_at is not None
+                            else -1.0
+                        )
+                        _LOGGER.debug(
+                            "Wyze WebRTC SDP answer received: camera=%s model=%s elapsed=%.2fs %s",
+                            self.camera.name,
+                            getattr(self.camera, "model", "unknown"),
+                            offer_elapsed,
+                            _sdp_summary(self.sdp_answer),
+                        )
                         self.callback(WebRTCAnswer(answer=self.sdp_answer))
                     case "STATUS_RESPONSE" | "GO_AWAY" | "RECONNECT_ICE_SERVER":
+                        raw_status = data.get("statusResponse")
+                        status = raw_status if isinstance(raw_status, dict) else {}
                         _LOGGER.debug(
-                            "KVS control message '%s' for session %s: %s",
+                            "Wyze WebRTC control message: camera=%s model=%s type=%s status_code=%s error_type=%s description=%s",
+                            self.camera.name,
+                            getattr(self.camera, "model", "unknown"),
                             data.get("messageType"),
-                            self.session_id,
-                            data,
+                            status.get("statusCode"),
+                            status.get("errorType"),
+                            status.get("description"),
                         )
                     case other:
                         _LOGGER.debug(
@@ -726,7 +1021,10 @@ class WyzeCameraWebRTCSession:
                 exc_info=True,
             )
         _LOGGER.debug(
-            "run_loop exited for camera %s session %s",
+            "run_loop exited for camera %s model %s session %s close_code=%s close_reason=%s",
             self.camera.name,
+            getattr(self.camera, "model", "unknown"),
             self.session_id,
+            getattr(self.websocket, "close_code", None),
+            getattr(self.websocket, "close_reason", None),
         )

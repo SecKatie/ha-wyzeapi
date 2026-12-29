@@ -2,15 +2,26 @@
 
 import asyncio
 from datetime import timedelta
+import json
 import logging
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from webrtc_models import RTCIceCandidateInit
+from websockets.datastructures import Headers
+from websockets.exceptions import InvalidStatus
+from websockets.http11 import Response
+from wyzeapy.const import PHONE_ID
 
 from custom_components.wyzeapi import camera as camera_module
-from custom_components.wyzeapi.camera import WyzeCamera
+from custom_components.wyzeapi.camera import (
+    WyzeCamera,
+    WyzeCameraWebRTCSession,
+    _ice_candidate_type,
+    _sdp_summary,
+)
 
 
 @pytest.fixture
@@ -274,3 +285,121 @@ async def test_each_offer_fetches_new_signaling_config(camera, monkeypatch):
         assert client_username(entity) == str(second)
 
     assert camera.service.get_stream_info.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_client_config_omits_data_channel(camera):
+    """Wyze cameras publish audio/video only; data_channel breaks Gwell offers."""
+    missing = camera.entity._async_get_webrtc_client_configuration()
+    assert missing.data_channel is None
+    await camera.entity._config_task
+
+    fresh = camera.entity._async_get_webrtc_client_configuration()
+    assert fresh.data_channel is None
+
+
+@pytest.mark.asyncio
+async def test_offer_retries_on_rejected_signaling_url_and_replaces_stale_sessions(
+    camera,
+    monkeypatch,
+):
+    """Transient HTTP signaling rejection retries with fresh config and closes old viewers."""
+    entity = camera.entity
+    monkeypatch.setattr(camera_module, "WEBRTC_OFFER_RETRY_DELAY", 0)
+
+    first_session = Mock(send_offer=AsyncMock(), close_connection=Mock())
+    failed_session = Mock(
+        send_offer=AsyncMock(
+            side_effect=InvalidStatus(Response(403, "Forbidden", Headers()))
+        ),
+        close_connection=Mock(),
+    )
+    recovered_session = Mock(
+        send_offer=AsyncMock(),
+        send_candidate=AsyncMock(),
+        close_connection=Mock(),
+        is_connected=True,
+    )
+    sessions = iter([first_session, failed_session, recovered_session])
+    monkeypatch.setattr(
+        camera_module,
+        "WyzeCameraWebRTCSession",
+        Mock(side_effect=lambda *args: next(sessions)),
+    )
+
+    await entity.async_handle_async_webrtc_offer("offer-1", "s1", Mock())
+    assert entity.sessions == {"s1": first_session}
+
+    cand = RTCIceCandidateInit(candidate="candidate:1 1 udp 1 192.0.2.1 9 typ host")
+    await entity.async_on_webrtc_candidate("s2", cand)
+    await entity.async_handle_async_webrtc_offer("offer-2", "s2", Mock())
+
+    first_session.close_connection.assert_called_once()
+    failed_session.close_connection.assert_called_once()
+    recovered_session.send_offer.assert_awaited_once_with("offer-2")
+    recovered_session.send_candidate.assert_awaited_once_with(cand)
+    assert entity.sessions == {"s2": recovered_session}
+    assert camera.service.get_stream_info.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_candidates_buffered_until_session_connected(camera):
+    """Candidates arriving while connect() is still in flight stay buffered."""
+    entity = camera.entity
+    unconnected = Mock(is_connected=False, send_candidate=AsyncMock())
+    entity.sessions["s1"] = unconnected
+    cand = RTCIceCandidateInit(candidate="candidate:1 1 udp 1 192.0.2.1 9 typ host")
+
+    await entity.async_on_webrtc_candidate("s1", cand)
+
+    unconnected.send_candidate.assert_not_awaited()
+    assert entity._pending_candidates["s1"] == [cand]
+
+
+@pytest.mark.asyncio
+async def test_signaling_payloads_use_phone_id():
+    """Gwell routes WebRTC signaling using wyzeapy's PHONE_ID."""
+    session = WyzeCameraWebRTCSession(
+        "s1",
+        cast(Any, SimpleNamespace(name="Test camera", model="WYZE_CAKP2JFUS")),
+        Mock(),
+        {"signaling_url": "wss://example.invalid"},
+    )
+    session.websocket = cast(Any, SimpleNamespace(send=AsyncMock()))
+    session._connected.set()
+
+    await session.send_offer("v=0\r\n")
+    await session.send_candidate(
+        RTCIceCandidateInit(candidate="candidate:1 1 udp 1 192.0.2.1 9 typ host")
+    )
+    session.close_connection()
+    if session._reoffer_task is not None:
+        await asyncio.gather(session._reoffer_task, return_exceptions=True)
+
+    offer_payload = json.loads(session.websocket.send.await_args_list[0].args[0])
+    cand_payload = json.loads(session.websocket.send.await_args_list[1].args[0])
+    assert offer_payload["recipientClientId"] == PHONE_ID
+    assert "correlationId" not in offer_payload
+    assert cand_payload["recipientClientId"] == PHONE_ID
+
+
+def test_sdp_and_candidate_diagnostics_redact_sensitive_fields():
+    """Diagnostic helpers expose only media/candidate types, never IPs or secrets."""
+    raw_cand = "candidate:1 1 udp 212226 198.51.100.42 54321 typ relay raddr 0.0.0.0"
+    assert _ice_candidate_type(raw_cand) == "relay"
+    assert _ice_candidate_type(None) == "none"
+
+    sdp = "\r\n".join(
+        [
+            "v=0",
+            "m=video 9 UDP/TLS/RTP/SAVPF 96",
+            "a=sendonly",
+            "a=rtpmap:96 H264/90000",
+            "a=ice-pwd:super-secret-password",
+            "a=candidate:1 1 udp 1 198.51.100.42 9 typ srflx",
+        ]
+    )
+    summary = _sdp_summary(sdp)
+    assert summary == "media=video:sendonly:H264 candidate_types=srflx"
+    assert "198.51.100.42" not in summary
+    assert "super-secret-password" not in summary

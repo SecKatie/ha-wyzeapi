@@ -148,7 +148,7 @@ async def main():
         platform.config_entry = entry
         await platform.async_add_entities([entity])
         assert len(platform.entities) == 1
-        assert entity._async_get_webrtc_client_configuration().data_channel == "data"
+        assert entity._async_get_webrtc_client_configuration().data_channel is None
         entity.async_write_ha_state()
         assert hass.states.get(entity.entity_id) is not None
         await platform.async_reset()
