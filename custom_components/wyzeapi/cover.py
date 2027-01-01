@@ -47,7 +47,8 @@ async def async_setup_entry(
     cameras: List[Camera] = await camera_service.get_cameras()
     garages = []
     for camera in cameras:
-        if camera.device_params["dongle_product_model"] == "HL_CGDC":
+        # Cameras without an accessory may omit dongle_product_model.
+        if camera.device_params.get("dongle_product_model") == "HL_CGDC":
             garages.append(WyzeGarageDoor(camera_service, camera))
 
     async_add_entities(garages, True)
