@@ -93,6 +93,7 @@ async def async_setup_entry(
         for light in await bulb_service.get_bulbs()
     ]
 
+    # dongle_product_model is missing on some cameras without an accessory.
     for camera in await camera_service.get_cameras():
         if camera.product_model == "HL_BC":
             # Wyze Bulb Cam has integrated light
